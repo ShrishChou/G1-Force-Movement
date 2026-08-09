@@ -1,0 +1,28 @@
+# Training artefacts. Checkpoints and videos are large binaries and are not
+# tracked here -- see docs/RESULTS.md for what exists and where.
+logs/
+wandb/
+outputs/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.npz
+*.mp4
+
+# ...except the two committed reference checkpoints, which are the only
+# trained artefacts in this repo. See docs/RESULTS.md for their status.
+!assets/dual_agent_checkpoints/*.pt
+
+# The G1 MJCF + meshes are fetched from mjlab's asset zoo, not vendored.
+assets/robots/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.DS_Store

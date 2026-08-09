@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "g1-force-movement"
+version = "0.1.0"
+description = "Force-reactive whole-body control for a Unitree G1: walk on command while the arms react to unsensed external force."
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.4",
+    "numpy>=1.26",
+    "mujoco>=3.2",
+    "tensordict>=0.5",
+    "matplotlib>=3.8",
+    "imageio[ffmpeg]>=2.34",
+    "rsl-rl-lib>=2.3",
+    # mjlab is pinned to the exact revision these environments were trained
+    # against. Later revisions change observation/reward plumbing.
+    "mjlab @ git+https://github.com/mujocolab/mjlab.git@c0e0648d21324aaf922467bfa67782ed877d8c19",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"

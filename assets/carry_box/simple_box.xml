@@ -1,0 +1,8 @@
+<mujoco model="carry_box">
+  <compiler angle="radian" meshdir="." autolimits="true"/>
+  <worldbody>
+    <body name="box_body" pos="0 0 0">
+      <geom name="box_geom" type="box" size="0.10 0.08 0.05" mass="0.5" friction="0.8 0.005 0.0001"/>
+    </body>
+  </worldbody>
+</mujoco>
