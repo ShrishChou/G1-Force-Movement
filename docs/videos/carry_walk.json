@@ -1,0 +1,30 @@
+{
+  "checkpoint": "assets/dual_agent_checkpoints/model_3200_locked_reference.pt",
+  "regime": "carry",
+  "command": {
+    "vx": 0.3,
+    "vy": 0.0,
+    "wz": 0.0
+  },
+  "n_envs": 48,
+  "seed": 0,
+  "survival_rate": 1.0,
+  "rendered_env": 37,
+  "peak_tilt_deg": {
+    "median_env": 10.78,
+    "across_envs_median": 10.75,
+    "worst_env": 16.32
+  },
+  "hand_err_cm": {
+    "L_mean": 16.81,
+    "R_mean": 15.32
+  },
+  "applied_force_N": {
+    "L_mean": 3.44,
+    "R_mean": 3.66,
+    "L_peak": 14.15,
+    "R_peak": 14.64
+  },
+  "measured_vx_mean": 0.1498,
+  "video": "/tmp/claude-1000/-home-ml1-Documents-seahorse/82d1ba51-fb65-4f01-85dd-937e3538136b/scratchpad/force/carry_walk.mp4"
+}

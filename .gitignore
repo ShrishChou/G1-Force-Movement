@@ -14,6 +14,10 @@ outputs/
 # trained artefacts in this repo. See docs/RESULTS.md for their status.
 !assets/dual_agent_checkpoints/*.pt
 
+# ...and except the small, hand-picked README rollouts under docs/videos, which
+# are part of the documentation rather than training output.
+!docs/videos/*.mp4
+
 # The G1 MJCF + meshes are fetched from mjlab's asset zoo, not vendored.
 assets/robots/
 

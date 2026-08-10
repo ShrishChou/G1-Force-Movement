@@ -16,6 +16,12 @@ Built on [mjlab](https://github.com/mujocolab/mjlab) (MuJoCo-Warp) with PPO from
 > results or corrections to my own earlier conclusions, and they are labelled as such. See
 > [docs/RESULTS.md](docs/RESULTS.md) for what is established, what is provisional, and what was retracted.
 
+![force-reactive walking under hand load](docs/videos/carry_walk.gif)
+
+*Locked dual-agent reference checkpoint, deterministic. Green is the commanded hand target, red the actual hand,
+yellow the error, cyan the external wrench physics actually delivered to the wrist — the force the robot has no
+sensor for. More clips, overlay legend and metrics: [docs/videos](docs/videos/README.md).*
+
 ---
 
 ## The approach
@@ -116,9 +122,42 @@ marked historical and are not comparable across it.
 
 ## Rollout videos
 
-Not in the repository yet — see [docs/videos/README.md](docs/videos/README.md). Two reference checkpoints are
-committed under `assets/dual_agent_checkpoints/`, and `eval/visual_eval.py` renders a policy to video on a GPU
-machine.
+Deterministic rollouts of the locked reference checkpoint `model_3200_locked_reference.pt`. Full gallery,
+overlay legend, per-clip metrics and the commands to regenerate them:
+**[docs/videos/README.md](docs/videos/README.md)**.
+
+### Walking on command while the hands are loaded
+
+The clip at the top of this README is the core behaviour. The disturbance curriculum is pinned at **scale 0.275** — the
+value this checkpoint's own sidecar JSON records as validated — so the load in the video is the load it was
+evaluated under, not an invented one. `cmd vx 0.30 → measured 0.15 m/s`, wrench peak **14.6 N**, survival
+**1.00** (0 of 48 envs fell), mean hand error **16.8 cm** left / **15.3 cm** right.
+
+Hand tracking is the visible weakness and is not smoothed over here: the yellow error lines are long. The
+[force estimator](#the-force-estimator-separating-magnitude-from-direction) and
+[IK divergence](#a-solver-that-was-diverging-inside-its-own-iteration-budget) results above are the parts of
+that story that are solved; the residual hand error is not.
+
+### The gait pathology, under a zero velocity command
+
+![zero velocity command gait pathology](docs/videos/stand_zerovel.gif)
+
+The commanded velocity here is **exactly zero**. The policy stands quietly, then breaks into a stepping,
+bouncing gait anyway from roughly 4 s. Across 48 envs, **2 fell** (survival 0.96) and the worst env reaches
+64° of trunk tilt — under no command at all. This is the failure the
+[reward budget](#reward-budget-explains-a-gait-pathology)
+analysis explains — `foot_gait` alone outweighs every uprightness term combined by 4.1× — and it is in the
+repository as a clip rather than only as a paragraph because it is obvious in one second of video and invisible
+in the tables.
+
+A third clip, the **push** regime (the robot *applying* force rather than resisting it), is in
+[docs/videos](docs/videos/README.md). Push resistance scales as roughly
+`15 × vx × curriculum_scale`, so it is only ~2 N at the validated scale and has to be driven past that scale to
+be visible at all — which the clip states on its face.
+
+Rendered headlessly with [`eval/render_force_reactive.py`](eval/render_force_reactive.py), added for this
+purpose: `play_dual_agent.py` is an interactive Viser viewer that needs a browser and a human, and
+`eval/visual_eval.py` covers Architecture B specifically.
 
 ---
 
@@ -139,8 +178,11 @@ src/humanoid_carry_mjlab/       the project
   rl/analytical_upper_*.py      analytic IK upper-body controller (Architecture B)
 src/g1_base/                    vendored G1 base env -- see NOTICE.md
 eval/                           evaluation harnesses (ablation, force protocol, gates, video)
+  render_force_reactive.py      headless rollout -> mp4 + metrics json (the docs/videos clips)
+  visual_eval.py                Architecture-B visual eval (video + sheet + 9-panel graphs)
 assets/dual_agent_checkpoints/  two committed reference checkpoints
 docs/                           results, design notes, deployment contract, figures
+  videos/                       rendered rollouts + per-clip metrics
 train.py  train_dual_agent.py  train_analytical_upper.py  play.py  play_dual_agent.py
 ```
 

@@ -1,0 +1,30 @@
+{
+  "checkpoint": "assets/dual_agent_checkpoints/model_3200_locked_reference.pt",
+  "regime": "push",
+  "command": {
+    "vx": 0.6,
+    "vy": 0.0,
+    "wz": 0.0
+  },
+  "n_envs": 48,
+  "seed": 0,
+  "survival_rate": 1.0,
+  "rendered_env": 46,
+  "peak_tilt_deg": {
+    "median_env": 10.41,
+    "across_envs_median": 10.39,
+    "worst_env": 14.8
+  },
+  "hand_err_cm": {
+    "L_mean": 18.73,
+    "R_mean": 16.83
+  },
+  "applied_force_N": {
+    "L_mean": 4.57,
+    "R_mean": 4.47,
+    "L_peak": 10.91,
+    "R_peak": 10.6
+  },
+  "measured_vx_mean": 0.3384,
+  "video": "/tmp/claude-1000/-home-ml1-Documents-seahorse/82d1ba51-fb65-4f01-85dd-937e3538136b/scratchpad/force/push_hard.mp4"
+}
