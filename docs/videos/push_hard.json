@@ -1,5 +1,5 @@
 {
-  "checkpoint": "assets/dual_agent_checkpoints/model_3200_locked_reference.pt",
+  "checkpoint": "<your-checkpoint>.pt",
   "regime": "push",
   "command": {
     "vx": 0.6,
@@ -26,5 +26,5 @@
     "R_peak": 10.6
   },
   "measured_vx_mean": 0.3384,
-  "video": "/tmp/claude-1000/-home-ml1-Documents-seahorse/82d1ba51-fb65-4f01-85dd-937e3538136b/scratchpad/force/push_hard.mp4"
+  "video": "push_hard.mp4"
 }
