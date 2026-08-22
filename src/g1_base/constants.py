@@ -26,7 +26,7 @@ def _find_g1_xml() -> Path:
     """Locate g1.xml by walking up the directory tree.
 
     Searching upward (rather than relying on a fixed parents[N]) makes this
-    work regardless of how deeply nested this file is inside an Anyscale bundle,
+    work regardless of how deeply nested this file is inside a packaged job bundle,
     a local checkout, or any other deployment layout.
     """
     for parent in Path(__file__).resolve().parents:

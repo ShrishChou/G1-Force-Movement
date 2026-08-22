@@ -65,7 +65,7 @@ All four checkpoints below are locked (`chmod 444`) under
 `assets/dual_agent_checkpoints/`, each with a companion `.json` recording
 its exact source run, intervention, and known evaluation results. None are
 DVC-tracked yet (each 16.8MB, over the 300KB threshold; left for explicit
-confirmation per CLAUDE.md's DVC rule).
+confirmation, per this project's large-binary policy).
 
 | Checkpoint | File | Role |
 |---|---|---|

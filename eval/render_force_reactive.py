@@ -27,7 +27,7 @@ picking the prettiest env out of 64 is how you end up believing a policy is
 better than it is.
 
 Usage:
-    pixi run -e humanoid-carry-mjlab python3 eval/render_force_reactive.py \\
+    python eval/render_force_reactive.py \\
         --checkpoint assets/dual_agent_checkpoints/model_3200_locked_reference.pt \\
         --regime carry --vx 0.2 --steps 600 --out /tmp/carry_walk.mp4
 """

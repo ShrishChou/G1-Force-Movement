@@ -1,7 +1,7 @@
 # Policy rollout videos
 
 Deterministic rollouts of the locked dual-agent reference checkpoint
-[`assets/dual_agent_checkpoints/model_3200_locked_reference.pt`](../../assets/dual_agent_checkpoints/model_3200_locked_reference.pt),
+a trained checkpoint,
 rendered headlessly with [`eval/render_force_reactive.py`](../../eval/render_force_reactive.py)
 on a single RTX 4090.
 
@@ -80,7 +80,7 @@ why the metrics json reports worst as well as median: the median env here looks 
 
 ```bash
 python eval/render_force_reactive.py \
-    --checkpoint assets/dual_agent_checkpoints/model_3200_locked_reference.pt \
+    --checkpoint <your-checkpoint>.pt \
     --regime carry --vx 0.3 --force-scale 0.275 --steps 500 --num-envs 48 \
     --out docs/videos/carry_walk.mp4
 

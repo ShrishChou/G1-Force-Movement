@@ -122,7 +122,7 @@ marked historical and are not comparable across it.
 
 ## Rollout videos
 
-Deterministic rollouts of the locked reference checkpoint `model_3200_locked_reference.pt`. Full gallery,
+Deterministic rollouts of a locked reference checkpoint. Full gallery,
 overlay legend, per-clip metrics and the commands to regenerate them:
 **[docs/videos/README.md](docs/videos/README.md)**.
 
@@ -180,7 +180,6 @@ src/g1_base/                    vendored G1 base env -- see NOTICE.md
 eval/                           evaluation harnesses (ablation, force protocol, gates, video)
   render_force_reactive.py      headless rollout -> mp4 + metrics json (the docs/videos clips)
   visual_eval.py                Architecture-B visual eval (video + sheet + 9-panel graphs)
-assets/dual_agent_checkpoints/  two committed reference checkpoints
 docs/                           results, design notes, deployment contract, figures
   videos/                       rendered rollouts + per-clip metrics
 train.py  train_dual_agent.py  train_analytical_upper.py  play.py  play_dual_agent.py

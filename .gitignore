@@ -10,10 +10,6 @@ outputs/
 *.npz
 *.mp4
 
-# ...except the two committed reference checkpoints, which are the only
-# trained artefacts in this repo. See docs/RESULTS.md for their status.
-!assets/dual_agent_checkpoints/*.pt
-
 # ...and except the small, hand-picked README rollouts under docs/videos, which
 # are part of the documentation rather than training output.
 !docs/videos/*.mp4

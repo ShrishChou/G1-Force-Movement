@@ -26,18 +26,17 @@ were only caught by independent re-derivation, so that became the standing rule 
 decision-changing, surprising, or contradicted a prior baseline. Two of the corrections below came from that
 process, not from self-review.
 
-## The two committed checkpoints
+## On trained weights
 
-`assets/dual_agent_checkpoints/` holds the only trained weights in this repository, and their status needs
-stating plainly:
+**No model weights or training datasets are distributed in this repository.** Checkpoint names that appear
+in the commands and notes below (`model_3200_locked_reference.pt`, `force-reactive-v7-resume/model_23949.pt`
+and so on) are the identifiers from the original runs, kept so the recipes and the numbers stay traceable to
+each other. Point them at a checkpoint of your own.
 
-- **`zeroforce_locked_v1.pt`** — the locked zero-force dual-agent reference.
-- **`model_3200_locked_reference.pt`** (+ its `.json` metadata) — a locked Stage-1 reference that **predates
-  the 810-dim observation contract**. `load_partial_lower_actor` assumes the new actor observation is a strict
-  prefix-superset of the checkpoint's, which is false at 810 dims with a changed layout, so the loader raises
-  loudly rather than loading wrong. Warm-starting from it is no longer available without an explicit remap.
-  It is kept because it is the reference every pre-2026-07-26 measurement descends from, not because it is a
-  drop-in starting point.
+One consequence worth stating: the observation contract changed to 810 dims partway through, and
+`load_partial_lower_actor` assumes the new actor observation is a strict prefix-superset of the checkpoint's.
+That is false across the change, so the loader raises loudly rather than loading wrong -- warm-starting across
+that boundary needs an explicit remap.
 
 ---
 
