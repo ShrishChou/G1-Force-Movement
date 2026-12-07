@@ -1,0 +1,21 @@
+Per-joint (diagonal) effective inertia I = M_jj (incl. armature), wn = sqrt(K/I), zeta = D/(2 sqrt(K I)); nominal design zeta=2 assumed I=armature
+
+close_carry:  joint  I(kg m^2)  f_n(Hz)  zeta
+  shoulder_pitch    0.1496    1.55   0.31
+  shoulder_roll     0.0995    1.90   0.38
+  shoulder_yaw      0.0407    2.98   0.60
+  elbow             0.0361    3.16   0.63
+  wrist_roll        0.0051    8.40   1.68
+  wrist_pitch       0.0090    6.86   1.37
+  wrist_yaw         0.0061    8.36   1.67
+  coupled underdamped modes (f_n Hz, zeta): [(np.float64(1.47), np.float64(0.29)), (np.float64(1.7), np.float64(0.34)), (np.float64(4.01), np.float64(0.8)), (np.float64(4.61), np.float64(0.92))]
+
+extended_carry:  joint  I(kg m^2)  f_n(Hz)  zeta
+  shoulder_pitch    0.1914    1.37   0.27
+  shoulder_roll     0.1577    1.51   0.30
+  shoulder_yaw      0.0211    4.14   0.83
+  elbow             0.0380    3.08   0.62
+  wrist_roll        0.0040    9.52   1.90
+  wrist_pitch       0.0090    6.86   1.37
+  wrist_yaw         0.0061    8.36   1.67
+  coupled underdamped modes (f_n Hz, zeta): [(np.float64(1.29), np.float64(0.26)), (np.float64(1.45), np.float64(0.29)), (np.float64(5.0), np.float64(1.0))]

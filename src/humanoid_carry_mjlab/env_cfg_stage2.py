@@ -588,7 +588,33 @@ def unitree_g1_force_reactive_flat_env_cfg(play: bool = False) -> ManagerBasedRl
         _tighten_hand_pose_resample(cfg)
         _add_force_domain_randomization(cfg)
         _apply_hand_tracking_ablation(cfg)
+    _add_oracle_force_observation(cfg)
     return cfg
+
+
+def _add_oracle_force_observation(cfg: ManagerBasedRlEnvCfg) -> None:
+    """H4/H5 upper-bound finetunes only (docs/EXPERIMENT_LOG.md). Off by default.
+
+    CARRY_ORACLE_FORCE_OBS=true     -> actor also sees the true applied hand force (H4)
+    CARRY_ORACLE_FORCE_OBS=expected -> actor also sees the object's expected load (H5)
+    Appended LAST so a Stage-2 checkpoint prefix-loads (112 -> 118 dims at H=1).
+    """
+    mode = os.environ.get("CARRY_ORACLE_FORCE_OBS", "").strip().lower()
+    if not mode:
+        return
+    from humanoid_carry_mjlab.mdp import oracle_force_observations as oracle
+
+    if mode == "true":
+        fl, fr = carry_mdp.left_hand_external_force_b, carry_mdp.right_hand_external_force_b
+    elif mode == "expected":
+        fl, fr = oracle.left_hand_expected_force, oracle.right_hand_expected_force
+    else:
+        raise ValueError(f"CARRY_ORACLE_FORCE_OBS must be 'true' or 'expected', got {mode!r}")
+    actor = cfg.observations["actor"]
+    for name, fn in (("oracle_force_left", fl), ("oracle_force_right", fr)):
+        actor.terms[name] = ObservationTermCfg(
+            func=fn, params={"command_name": "hand_disturbance"}, scale=1.0 / FORCE_CMD_RANGE_N
+        )
 
 
 # Runbook (2026-07-19): torso+arms isolation test. Every literature
