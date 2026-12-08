@@ -2,7 +2,8 @@
 
 Purpose: numbers that say why the current force-reactive controller fails and which fix comes first.
 No new methods; no reward/architecture changes except the H4/H5 oracle-input finetunes.
-Code at `6026f88` + uncommitted additions listed at the bottom. Compute: MIT Engaging, L40S.
+Training ran at `6026f88` (clean); the tooling listed at the bottom was committed in `94180b5`, except
+`eval/curriculum_diag.py`, `analysis/h9_plot.py` and the figures (added after that commit). Compute: MIT Engaging, L40S.
 
 Naming: **reach walker** = `Humanoid-Bimanual-Reach-Flat-Unitree-G1` without torso DR (README "Stage 1");
 **torso-load walker** = same task, finetuned with torso-wrench DR ("Stage 1′");
@@ -42,18 +43,66 @@ Naming: **reach walker** = `Humanoid-Bimanual-Reach-Flat-Unitree-G1` without tor
 |---|---|---|---|---|---|---|---|---|---|
 | g1fm-s1-seed0 (existing, 2026-12-03) | reach | 0 | — | scratch | 4096 | 4000 | 49 min | ≈0.74 | ≈133 k |
 | g1fm-s1p-seed0 (existing, 2026-12-03) | torso-load | 0 | — | g1fm-s1-seed0/model_3999 | 1024 | 10000 | 88 min | ≈0.53 | ≈46 k |
-| bl-s1-seed1 | reach | 1 | 32034479 | scratch | 4096 | 4000 | TBD | 0.77 | ≈128 k |
-| bl-s1-seed2 | reach | 2 | 32034481 | scratch | 4096 | 4000 | TBD | 0.77 | ≈128 k |
-| bl-s1p-seed1 | torso-load | 1 | 32034522 | bl-s1-seed1 final | 1024 | 10000 | TBD | | |
-| bl-s1p-seed2 | torso-load | 2 | 32034524 | bl-s1-seed2 final | 1024 | 10000 | TBD | | |
-| bl-s2-seed0 | force-aware | 0 | 32034445 | g1fm-s1p-seed0/model_9999 | 1024 | 25000 | TBD | 0.72 | ≈34 k |
-| bl-s2-seed1 | force-aware | 1 | 32034523 | bl-s1p-seed1 final | 1024 | 25000 | TBD | | |
-| bl-s2-seed2 | force-aware | 2 | 32034525 | bl-s1p-seed2 final | 1024 | 25000 | TBD | | |
+| bl-s1-seed1 | reach | 1 | 32034479 | scratch | 4096 | 4000 | 53 min | 0.80 | ≈123 k |
+| bl-s1-seed2 | reach | 2 | 32034481 | scratch | 4096 | 4000 | 56 min | 0.85 | ≈116 k |
+| bl-s1p-seed1 | torso-load | 1 | 32034522 | bl-s1-seed1/model_3999 | 1024 | 10000 | 90 min | 0.54 | ≈45 k |
+| bl-s1p-seed2 | torso-load | 2 | 32034524 | bl-s1-seed2/model_3999 | 1024 | 10000 | 90 min | 0.55 | ≈45 k |
+| bl-s2-seed0 | force-aware | 0 | 32034445 | g1fm-s1p-seed0/model_9999 | 1024 | 25000 | 5.4 h | 0.78 | ≈31 k |
+| bl-s2-seed1 | force-aware | 1 | 32034523 | bl-s1p-seed1/model_9999 | 1024 | 25000 | 5.6 h | 0.80 | ≈31 k |
+| bl-s2-seed2 | force-aware | 2 | 32034525 | bl-s1p-seed2/model_9999 | 1024 | 25000 | 5.3 h | 0.77 | ≈32 k |
+| bl-ft-{ctrl,true,expected}-seed{0,1,2} | H4/H5 finetunes | 0–2 | 32046064–69, 32062872–75, 32063446–48 | bl-s2-seed*/model_8000 | 1024 | 1500 | 20–24 min | 0.81–0.96 | ≈27 k |
 
-Budget implied (one L40S): reach walker ≈ 50 min; torso-load ≈ 1.5 h; force-aware 25 k it ≈ 5 h (8 k it ≈ 1.6 h);
-a 1500-it finetune ≈ 18 min; a Part C eval condition (256 envs, 20 s sim) ≈ 20–30 s + ~2 min env build/JIT.
+All segments completed in one piece (no preemption or 6 h-cap requeue was needed). env-steps/s = envs × 24 / (s/iter).
+
+Budget implied (one L40S): reach walker ≈ 50 min; torso-load ≈ 1.5 h; force-aware 25 k it ≈ 5.4 h (8 k it ≈ 1.7 h);
+a 1500-it finetune ≈ 21 min; a Part C eval condition (256 envs, 20 s sim) ≈ 20–30 s + ~2 min env build/JIT.
 Full pipeline per seed ≈ 7.5 h GPU. Per-user cap on `mit_normal_gpu` is 2 GPUs (6 h wall); the rest ran on
 `mit_preemptable` (4 GPUs), which is why auto-resume exists.
+
+### 1.1 Why the curriculum stalled (and what that means for every Part C number)
+
+**Observation.** All three force-aware runs spent 25 k iterations between curriculum scale 0.10 and 0.375
+(final 0.275 / 0.225 / 0.275); v7 reached 1.0 at ≈22 k. The gate (`force_field.py:_update_gated_curriculum`)
+advances 0.025 when the EMA of *falls ÷ episode ends* in the **stochastic training rollouts** is < 0.10, retreats
+above 0.25, at most once per 7200 env-steps. Our EMA wandered 0.08–0.37 — inside the dead band most of the
+time. Action σ is not the cause (≈0.20 in both v7 and ours after the first few k iterations).
+
+**What changed since v7.** v7 trained on 2026-07-14 (its wandb run stores config + the uncommitted diff,
+(kept privately, not in this repo); the force-field sampling code itself lived in the private
+monorepo commit and is not recoverable). HEAD's force field differs in two documented ways:
+(1) **direction** sampled uniformly on the sphere for both regimes — the docstring dates this to
+2026-07-15 and says the later asymmetry change "does not *reintroduce* task-specific direction sampling",
+i.e. v7 used task-shaped directions; (2) **per-hand split** lever-statics f ~ U(0.3, 0.7) (2026-07-16)
+instead of v7's `lateral_asymmetry_n = 5 N, prob 0.3`. Magnitudes per scale are the same (|F| ≈ 4 N at scale
+0.25–0.3 in both logs), but our runs logged as many falls at scale ≈0.25 as v7 did at 0.5–1.0.
+
+**Test** (`eval/curriculum_diag.py`, final checkpoints, training env with pushes/DR, fixed scale, training-style
+Gaussian actions, 1024 envs × 55 s ≈ 3 000 episode ends per cell). Statistic = exactly what the gate reads.
+
+| scale | HEAD (sphere + 30/70) | task-shaped dirs (carry −z, push −x heading) | symmetric split | both |
+|---|---|---|---|---|
+| 0.275 | 0.093 ± 0.024 (0.074 / 0.127 / 0.077) | 0.054 ± 0.018 | 0.086 ± 0.023 | 0.055 ± 0.014 |
+| 0.5 | **0.433 ± 0.092** (0.340 / 0.558 / 0.402) | **0.165 ± 0.071** | 0.420 ± 0.087 | 0.174 ± 0.075 |
+
+Deterministic actions (seed 0, 0.275): 0.043 (HEAD) / 0.025 (task-shaped) vs 0.074 / 0.045 stochastic.
+
+**Conclusion.** The stall is caused by the post-v7 switch to **uniform-sphere force directions**: at the same
+magnitude they produce 1.7× (scale 0.275) to 2.6× (scale 0.5) more falls than task-shaped directions —
+even for policies trained only on sphere directions — because a horizontal pull at hand height has a far
+longer lever about the feet than a vertical load. With HEAD sampling the gate statistic is ≈0.09 at scale
+0.275 (right at the 0.10 advance threshold) and ≈0.43 at 0.5 (well past the 0.25 retreat threshold), so the
+gate's equilibrium is ≈0.3 — exactly where all three runs sat. The 30/70 split change is irrelevant (sym ≈
+HEAD in every cell). Gating on the stochastic rollout adds ≈1.7× on top. Not reproduced: v7's exact direction
+law (assumed carry ↓ / push backward) and its torso-rotated force frame.
+
+**Consequence for Part C.** These walkers trained on loads of ≈3 N/hand *mean* and ≤ ≈12 N/hand peak (scale
+0.275 × field magnitude), in random directions. The H7 cliff at 4 kg (19.6 N/hand) is therefore also an
+out-of-distribution cliff, and H4/H5's oracle inputs were tested where loads were small. Every Part C verdict
+below is about the controller this recipe produces today, not about v7.
+**Fix options for the rebuild** (not run tonight): gravity-aligned carry loads with random directions as a
+separate, lower-magnitude DR regime; or gate on the deterministic eval (`CARRY_CURRICULUM_USE_DETERMINISTIC_EVAL`)
+with thresholds re-tuned for the distribution. A 1.7 h confirmation run (seed 0, 8 k it, task-shaped
+directions via the same patch) would show whether the curriculum then climbs.
 
 ## 2. Part A — physics budget
 
@@ -123,9 +172,127 @@ contact-onset detection it needs the dynamic term (momentum observer) or a learn
 
 ## 3. Part C — hypothesis tests
 
+### Protocol
+- Harness `eval/baseline_eval.py`, one fresh process per (checkpoint, hypothesis); `baselines/submit_partc.py`.
+  256 envs, deterministic policy (mean action), scenario seed 1234, play env (no random pushes, no obs noise,
+  no timeout), all commands pinned (no resampling): hand targets (0.30, ±0.15, 0.15) m pelvis frame,
+  F_cmd = 0, K_cmd = 700 N/m (stiffest → intended compliance ≤ F/700). Loads are constant world-frame vectors
+  driven through the training force field (so privileged/oracle observations stay consistent), onset 1 s,
+  1 s ramp, cap lifted to 1000 N, curriculum pinned at 1. Metric window 5–20 s.
+- Every metric uses only pre-fall samples of each env; fall rate (any termination in 20 s) is next to every
+  number; oscillation/spectra use envs that survive the window. Applied force is read back from
+  `xfrc_applied` (`measured_force_w`); the harness aborts if the readback is missing — **delivery error was
+  exactly 0.000 N in every condition of every run**. Raw per-step logs for 3 envs/condition: `*_raw3.npz`.
+- Reproducibility: the same checkpoint/condition evaluated in two different processes (H7 vs H9 jobs)
+  agrees to ±0.008 fall rate (1–2 envs) and ±0.0003 m hand error → the noise floor for single numbers.
+- Two checkpoints per seed: **8k** (the plan's endpoint; curriculum scale 0.15–0.25) and **25k** (v7 length;
+  scale 0.225–0.275). Mean ± std over 3 seeds. Outputs: `eval_out/partc/{it8000,final,ft_*,h9}/` (git-ignored),
+  summaries `eval_out/partc/<tag>/summary_H*.md`, figures copied to `docs/figures/baselines_2026-12-07/`.
+
+### Results table (25k checkpoints unless noted; mean ± std over 3 seeds)
+
+| ID | test | key numbers | verdict |
+|---|---|---|---|
+| H1 | 20 s zero command, standing flag vs `pin_velocity` | foot-contact switches/s after 2 s: **10.5 ± 2.4 vs 10.6 ± 2.4** (8k: 11.4 vs 11.3); hand err 0.047 vs 0.047 m; base height 0.756 m; no falls | **confirmed: trained behaviour, not an eval artifact** — but *not* from `foot_gait` (see text) |
+| H2 | error decomposition at 0/10/20/30 N/hand | of the **load-induced** hand error: arm PD sag **82 / 76 / 82 %**, waist **32 / 31 / 20 %**, policy target **−14 / −7 / −2 %** (counteracting); hand drops 10.7 / 17.6 / 20.7 cm | **confirmed: sag dominates**; the policy barely moves its targets |
+| H3 | constant load, action delay 0 vs 20 ms, FFT | joint-position and action spectra peak at the **same** frequency (±0.2 Hz) in 20/21 seed×condition cases (8k: 18/20): 2.1–2.3 Hz unloaded, 1.7–1.9 Hz loaded; 20 ms delay: arm osc RMS +28 % (0.018→0.023 rad), action osc +17 %, peak → 1.5–1.7 Hz, falls 0→2 % (0 N), 0→28 % (10 N), 21→84 % (20 N) | **confirmed (policy-in-the-loop on an underdamped arm)**; huge latency sensitivity |
+| H4 | finetune 1500 it with true hand force in actor obs | loaded (1–4 kg) hand err 0.168 ± 0.006 vs ctrl 0.169 ± 0.006 → **−0.9 ± 1.9 %**; loaded falls 8.6 vs 5.0 % | **refuted at < 15 %** — do not build a fancy estimator yet (caveat below) |
+| H5 | same with expected (specified) load | −3.0 ± 4.2 % hand err; falls 10.9 vs 5.0 % | **≈ H4 ≈ 0** — no benefit from either |
+| H6 | 4 kg as rigid point mass at the palms vs force field | standing 50/50 falls: field@wrist-CoM **26 ± 16 %**, field@palm 36 ± 21 %, **mass@palm 71 ± 22 %**; walking 20 vs 36 %; 70/30 standing 37 vs 68 %, walking 16 vs 42 % (8k: 55 vs 74 %) | **confirmed: large transfer gap** |
+| H7 | weight sweep 0–8 kg × split × stand/walk | standing 50/50 hand err 0.047 / 0.103 / 0.155 / 0.232 / 0.275 / 0.321 m, falls 0 / 0 / 0 / **19 ± 13** / **82 ± 21** / 98 % at 0/1/2/4/6/8 kg (8k: 0/0/1/52/97/100 %) | **confirmed: a cliff between 2 and 4 kg** |
+| H8 | torso impulses during 4 kg carry | backward falls 15 / 20 / **46** / 94 / 99 % at 0 / 5 / 10 / 20 / 30 N·s; lateral 14 / 20 / 43 / 93 / 99 %; peak hand error +3 cm (10 N·s), +8 cm (20 N·s) | **confirmed** |
+| H9 | 4 kg, every 500-it checkpoint | late-training (≥15k) standing fall rate per seed 0.25 ± 0.19 / 0.64 ± 0.23 / 0.29 ± 0.25; adjacent checkpoints differ by up to **0.56–0.65**; best checkpoints 0.004–0.023 at iterations 4k–17k; hand error flat (0.23 m) | **confirmed: strongly non-monotone** (≫ 0.01 noise floor) |
+
+### Per-hypothesis conclusions
+
+**H1 — confirmed, but the mechanism in the plan is wrong.** At zero command the policy steps in place at
+~10 contact switches/s for the whole 20 s whether the standing flag is set or not. The two conditions are
+identical because the policy cannot tell them apart: the phase observation is zeroed whenever ‖cmd‖ < 0.1
+(`g1_base/mdp/observations.py:phase`), so `is_standing_env` never reaches the actor. `foot_gait` is also
+multiplied by `1[‖cmd‖ > 0.1]` (`rewards.py:feet_gait`), so it is **inactive** at zero command — it cannot
+be what trains the stepping. Decision: the eval was fine; the rebuild needs an explicit stand-still
+objective (e.g. reward double support / penalize contact switches at zero command) rather than gating
+`foot_gait`. Note that standing with a load falls about as often as walking with it (4 kg: 19 vs 25 % at 25k,
+52 vs 35 % at 8k) — the in-place stepping may be doing balance work.
+
+**H2 — confirmed: PD sag dominates.** Exact FK split of the hand error vector (`analysis/h2_decompose.py`,
+32 envs × 10 Hz, FK reproduces logged hands to 0.000 m). Load-induced error at 10/20/30 N/hand is
+11/19/24 cm, 75–82 % of it arm sag (q ≠ q_target) and 20–32 % waist deflection; the policy's targets lift the
+hands by a roughly constant 2 cm regardless of load (−2 to −14 % share). Effective hand stiffness ≈ 10 N /
+0.107 m ≈ **95 N/m** — close to what the arm PD alone gives — against a commanded K_cmd of 700 N/m. The policy
+does not produce the 0.3–0.6 rad target offsets Part A shows are needed. Decision: **load feedforward and/or
+stiffer, better-damped arm gains first** (both are model-based and need no learning); waist stiffness second;
+reward redesign (the 0.15 m tracking std and the F_cmd-independent-of-load sampling make sag almost free) third.
+Figures: `fig_H2_decomposition_{it8000,final}.png`.
+
+**H3 — confirmed: the oscillation runs through the policy.** In 20 of 21 surviving seed×condition cases (8k: 18/20) the action
+spectrum peaks within 0.2 Hz of the joint spectrum (1.7–2.3 Hz), just above the underdamped
+shoulder modes from Part A (1.3–1.7 Hz, ζ ≈ 0.3). Adding one 20 ms step of latency raises arm and action
+oscillation, pulls the peak down to 1.5–1.7 Hz and multiplies falls (10 N/hand: 0 → 28 %; 20 N/hand:
+21 → 84 %). Training has **no latency randomization at all** (no delay/latency terms in any env cfg). The
+25k checkpoints also carry ~2× the action jitter of the 8k ones (action osc RMS 0.30 vs 0.17 units at 0 N)
+with similar joint oscillation. Decision: smoothness/action-rate regularization + action history + latency
+DR in training, *and* fix the physical damping (ζ ≈ 0.3 by design) — the loop needs both ends. With the
+deterministic policy in the loop the two contributions cannot be cleanly separated; a stiffer/damped-gain
+rebuild would.
+
+**H4 — refuted (< 15 %): a perfect force signal does not help *this* policy.** 3 seeds × 1500 it finetune from
+the 8k checkpoint, true hand force (the critic's privileged term) appended to the actor obs (112 → 118 dims,
+prefix load, verified): loaded hand error −0.9 ± 1.9 %, falls slightly worse. Decision per plan: the
+bottleneck is elsewhere; don't build a fancy detector yet. Caveat that limits the claim: during the finetune
+the curriculum sat at 0.225–0.3 (mean applied force ≈ 3–5 N/hand), and the reward barely penalizes sag
+(std 0.15 m; F_cmd is independent of the load). The policy had little reason to use the signal. H4 says force
+information has no value under the current objective, not that it cannot have value.
+
+**H5 — ≈ H4 ≈ 0.** Expected (specified) load: −3.0 ± 4.2 % hand error, falls +5.9 ± 8.4 pts. Also relevant:
+giving the load through the *existing* interface (F_cmd = applied load, H7 `fcmd` variant) changes nothing
+(4 kg falls 20 ± 14 % vs 19 ± 13 %), because F_cmd was trained to be independent of the load. Decision: v1
+demos cannot rely on telling the current policy the load; if specified loads are the v1 interface they need
+to be trained in (F_cmd correlated with the actual load) — and H2 says feedforward is what's missing.
+
+**H6 — confirmed: big transfer gap.** A 4 kg payload attached as rigid point masses at the palm sites
+(`body_mass`/`body_ipos` per env, `set_const`; COM offsets as the 70/30 split) falls 2–3× as often as the
+training force field of the same weight. Moving the field's application point to the palm (adds the wrist
+moment arm) accounts for ~10 pts; the rest is the payload's inertia moving with the arm. Hand error is
+similar (0.25 vs 0.23 m); arm oscillation +30 %. Caveat: this is not the planned welded box (no closed
+chain between the hands, no squeeze, inertia tensor not updated). Decision: **train with physical payloads
+from now on** — the field at the wrist CoM under-represents both the wrist moment (Part A: wrist pitch is
+the binding joint at ~20 N/hand) and the inertia.
+
+**H7 — confirmed: the headline curve.** Hand error grows ~5 cm per kg up to 2 kg (≈1 cm per N per hand),
+then saturates near the ±0.12 m compliance clamp + PD limit while falls jump: standing 50/50 0 % at 2 kg,
+19 ± 13 % at 4 kg, 82 ± 21 % at 6 kg, 98 % at 8 kg (25k); the 8k checkpoints are worse (52 / 97 / 100 %). 70/30
+splits behave like 50/50; walking 0.3 m/s is similar (4 kg 25 ± 21 %). Arm torque saturation is ≤ 1 % of steps
+even at 8 kg — **falls are a whole-body balance failure, not an arm-torque failure** (with the field at the
+wrist CoM). Figures: `fig_H7_weight_sweep_{it8000,final}.png`. **This is the curve the final system must beat:
+4 kg at < 5 % falls and < 5 cm hand error would be a clear win.**
+
+**H8 — confirmed.** Carrying 4 kg, a 10 N·s torso push roughly triples falls (15 → 46 %), 20 N·s kills
+94 %; direction (backward vs lateral) barely matters. Peak hand excursion grows by 3–8 cm. Bracing target
+for the rebuild: survive 20 N·s while carrying 4 kg (currently 6 %).
+
+**H9 — confirmed: checkpoint quality is strongly non-monotone.** Every 500-it checkpoint, 4 kg standing:
+adjacent checkpoints differ by up to 0.65 in fall rate (60× the 0.01 noise floor); seed 1 is worse late in
+training (0.64 ± 0.23 after 15k) than at 4–5k (0.02). The final checkpoint is a draw from this distribution
+(25k: 0.33 / 0.23 / 0.02). Hand error does not move (0.23 m at every checkpoint). Decision: **the eval gate
+must use checkpoint curves** (or a held-out selection rule on a fixed eval set), never the last checkpoint;
+per-seed "final" numbers above carry this variance. Figure: `fig_H9_checkpoint_curves.png`.
+
+### What to fix first (ordered by evidence)
+1. **Arm load compensation at the controller level** (H2, Part A): feedforward of known/estimated load and
+   arm-gravity, plus stiffer/better-damped arm PD (ζ ≈ 0.3 now). The policy demonstrably does not do it.
+2. **Physical payloads in training** (H6) with palm contact (Part A wrist budget), and a curriculum that can
+   actually reach full load (§1.1).
+3. **Latency DR + smoothness/action history** (H3); stand-still objective (H1).
+4. **Checkpoint selection on curves** (H9) before any comparison.
+5. Force estimation is *not* the bottleneck now (H4/H5) — revisit after 1–2, with a reward that pays for
+   holding position under load. Part A says a static observer is accurate to 1–5 N if it is needed.
+
 ## 4. Code added tonight
 - `analysis/g1_arm_model.py`, `analysis/arm_load_budget.py`, `analysis/arm_observer_check.py`, `analysis/h2_decompose.py`
 - `baselines/run_segment.py`, `baselines/train.sbatch`, `baselines/eval.sbatch`
-- `eval/baseline_eval.py` (Part C harness)
+- `eval/baseline_eval.py` (Part C harness), `eval/curriculum_diag.py` (§1.1)
+- `baselines/submit_partc.py`, `baselines/submit_finetunes.sh`
+- `analysis/partc_aggregate.py`, `analysis/h45_compare.py`, `analysis/h9_plot.py`
 - `src/humanoid_carry_mjlab/mdp/oracle_force_observations.py` + `_add_oracle_force_observation` in `env_cfg_stage2.py`
   (gated by `CARRY_ORACLE_FORCE_OBS`, default off → no effect on any other run)

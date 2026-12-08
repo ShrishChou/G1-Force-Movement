@@ -26,3 +26,8 @@ venv/
 .pytest_cache/
 .ruff_cache/
 .DS_Store
+
+# private material (kept in ~/G1FM-private, never commit)
+analysis/results/v7_wandb_files/
+analysis/results/v7_resume_wandb_config.json
+analysis/results/v7_*
