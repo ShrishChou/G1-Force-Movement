@@ -144,7 +144,10 @@ script presumably fixed differently; the best-orientation column brackets it. Wa
 choosing a better hand orientation buys at most 1.4–2.4×. Moving contact to the forearms (hug) moves the limit to
 the shoulders at **≈80–120 N/hand**. The 25 N/hand training cap already sits above the 70 % palm budget — but
 training never loads the wrist joints, because the field acts at the wrist CoM (see §0). A combined squeeze+carry
-at the palms is essentially infeasible in the extended posture.
+at the palms is essentially infeasible in the extended posture. This is a *static, plausible* limit; it
+is not the failure observed in Part C, where falls (balance) come first and arm torque saturation stays
+≤ 1 % (H7). Buying a stronger wrist would be premature until a controller survives the loads where the
+wrist limit would bind.
 
 ### A.2 Observer accuracy (least-squares hand force from joint data, fixed targets, training PD)
 
@@ -193,11 +196,11 @@ contact-onset detection it needs the dynamic term (momentum observer) or a learn
 
 | ID | test | key numbers | verdict |
 |---|---|---|---|
-| H1 | 20 s zero command, standing flag vs `pin_velocity` | foot-contact switches/s after 2 s: **10.5 ± 2.4 vs 10.6 ± 2.4** (8k: 11.4 vs 11.3); hand err 0.047 vs 0.047 m; base height 0.756 m; no falls | **confirmed: trained behaviour, not an eval artifact** — but *not* from `foot_gait` (see text) |
-| H2 | error decomposition at 0/10/20/30 N/hand | of the **load-induced** hand error: arm PD sag **82 / 76 / 82 %**, waist **32 / 31 / 20 %**, policy target **−14 / −7 / −2 %** (counteracting); hand drops 10.7 / 17.6 / 20.7 cm | **confirmed: sag dominates**; the policy barely moves its targets |
+| H1 | 20 s zero command, standing flag vs `pin_velocity` | foot-contact switches/s after 2 s: **10.5 ± 2.4 vs 10.6 ± 2.4** (8k: 11.4 vs 11.3); hand err 0.047 vs 0.047 m; base height 0.756 m; no falls | **confirmed: trained behaviour, not an eval artifact**; cause open (`foot_gait` is inactive at zero command) |
+| H2 | error decomposition at 0/10/20/30 N/hand | of the **load-induced** hand error: arm PD sag **82 / 76 / 82 %**, waist **32 / 31 / 20 %**, policy target **−14 / −7 / −2 %** (counteracting); hand drops 10.7 / 17.6 / 20.7 cm | **confirmed: sag dominates**; the policy cannot move its targets — they sit at the action bound even at 0 N (addendum) |
 | H3 | constant load, action delay 0 vs 20 ms, FFT | joint-position and action spectra peak at the **same** frequency (±0.2 Hz) in 20/21 seed×condition cases (8k: 18/20): 2.1–2.3 Hz unloaded, 1.7–1.9 Hz loaded; 20 ms delay: arm osc RMS +28 % (0.018→0.023 rad), action osc +17 %, peak → 1.5–1.7 Hz, falls 0→2 % (0 N), 0→28 % (10 N), 21→84 % (20 N) | **confirmed (policy-in-the-loop on an underdamped arm)**; huge latency sensitivity |
-| H4 | finetune 1500 it with true hand force in actor obs | loaded (1–4 kg) hand err 0.168 ± 0.006 vs ctrl 0.169 ± 0.006 → **−0.9 ± 1.9 %**; loaded falls 8.6 vs 5.0 % | **refuted at < 15 %** — do not build a fancy estimator yet (caveat below) |
-| H5 | same with expected (specified) load | −3.0 ± 4.2 % hand err; falls 10.9 vs 5.0 % | **≈ H4 ≈ 0** — no benefit from either |
+| H4 | finetune 1500 it with true hand force in actor obs | loaded (1–4 kg) hand err 0.168 ± 0.006 vs ctrl 0.169 ± 0.006 → **−0.9 ± 1.9 %**; loaded falls 8.6 vs 5.0 % | **null at < 15 %**, but uninformative: the arm actions are already at their bound (addendum) |
+| H5 | same with expected (specified) load | −3.0 ± 4.2 % hand err; falls 10.9 vs 5.0 % | **≈ H4 ≈ 0** — same caveat (addendum) |
 | H6 | 4 kg as rigid point mass at the palms vs force field | standing 50/50 falls: field@wrist-CoM **26 ± 16 %**, field@palm 36 ± 21 %, **mass@palm 71 ± 22 %**; walking 20 vs 36 %; 70/30 standing 37 vs 68 %, walking 16 vs 42 % (8k: 55 vs 74 %) | **confirmed: large transfer gap** |
 | H7 | weight sweep 0–8 kg × split × stand/walk | standing 50/50 hand err 0.047 / 0.103 / 0.155 / 0.232 / 0.275 / 0.321 m, falls 0 / 0 / 0 / **19 ± 13** / **82 ± 21** / 98 % at 0/1/2/4/6/8 kg (8k: 0/0/1/52/97/100 %) | **confirmed: a cliff between 2 and 4 kg** |
 | H8 | torso impulses during 4 kg carry | backward falls 15 / 20 / **46** / 94 / 99 % at 0 / 5 / 10 / 20 / 30 N·s; lateral 14 / 20 / 43 / 93 / 99 %; peak hand error +3 cm (10 N·s), +8 cm (20 N·s) | **confirmed** |
@@ -210,19 +213,28 @@ contact-onset detection it needs the dynamic term (momentum observer) or a learn
 identical because the policy cannot tell them apart: the phase observation is zeroed whenever ‖cmd‖ < 0.1
 (`g1_base/mdp/observations.py:phase`), so `is_standing_env` never reaches the actor. `foot_gait` is also
 multiplied by `1[‖cmd‖ > 0.1]` (`rewards.py:feet_gait`), so it is **inactive** at zero command — it cannot
-be what trains the stepping. Decision: the eval was fine; the rebuild needs an explicit stand-still
-objective (e.g. reward double support / penalize contact switches at zero command) rather than gating
-`foot_gait`. Note that standing with a load falls about as often as walking with it (4 kg: 19 vs 25 % at 25k,
-52 vs 35 % at 8k) — the in-place stepping may be doing balance work.
+be what trains the stepping. **The cause is open.** What is settled: the eval was fine, and gating
+`foot_gait` would change nothing. Candidates not yet tested: (a) no term active at zero command discourages
+stepping (`stand_still`, weight −1, penalizes only squared joint deviation from the default pose — not contact
+changes or base motion), (b) stepping is
+the policy's balance strategy under the training disturbances (pushes, base-CoM DR, hand fields), (c) it is
+inherited from the reach/torso-load walkers. Tests: per-term reward contributions on stepping vs
+double-support rollouts at zero command; contact-switch rate of the reach and torso-load walkers; fall rate
+when stepping is suppressed (feet pinned in contact by a constraint) under the H8 pushes. Note that standing
+with a load falls about as often as walking with it (4 kg: 19 vs 25 % at 25k, 52 vs 35 % at 8k), so (b) is
+plausible and a stand-still objective could cost stability — do not add one before (b) is checked.
 
 **H2 — confirmed: PD sag dominates.** Exact FK split of the hand error vector (`analysis/h2_decompose.py`,
 32 envs × 10 Hz, FK reproduces logged hands to 0.000 m). Load-induced error at 10/20/30 N/hand is
 11/19/24 cm, 75–82 % of it arm sag (q ≠ q_target) and 20–32 % waist deflection; the policy's targets lift the
 hands by a roughly constant 2 cm regardless of load (−2 to −14 % share). Effective hand stiffness ≈ 10 N /
 0.107 m ≈ **95 N/m** — close to what the arm PD alone gives — against a commanded K_cmd of 700 N/m. The policy
-does not produce the 0.3–0.6 rad target offsets Part A shows are needed. Decision: **load feedforward and/or
-stiffer, better-damped arm gains first** (both are model-based and need no learning); waist stiffness second;
-reward redesign (the 0.15 m tracking std and the F_cmd-independent-of-load sampling make sag almost free) third.
+does not produce the 0.3–0.6 rad target offsets Part A shows are needed. Decision: for **hand accuracy**,
+load feedforward is the first lever to test (model-based, no learning). Raising arm stiffness is *not* implied:
+H2 explains hand error, while the observed failure under load is balance loss (H7, H8), and a stiffer arm
+transmits more of the load disturbance into the torso. Damping (ζ ≈ 0.3, Part A) and feedforward have to be
+tested against both objectives at once — see `docs/NEXT_CONTROLLER_COMPARISON.md`. Reward redesign (the
+0.15 m tracking std and the F_cmd-independent-of-load sampling make sag almost free) comes after.
 Figures: `fig_H2_decomposition_{it8000,final}.png`.
 
 **H3 — confirmed: the oscillation runs through the policy.** In 20 of 21 surviving seed×condition cases (8k: 18/20) the action
@@ -278,17 +290,134 @@ training (0.64 ± 0.23 after 15k) than at 4–5k (0.02). The final checkpoint is
 must use checkpoint curves** (or a held-out selection rule on a fixed eval set), never the last checkpoint;
 per-seed "final" numbers above carry this variance. Figure: `fig_H9_checkpoint_curves.png`.
 
-### What to fix first (ordered by evidence)
-1. **Arm load compensation at the controller level** (H2, Part A): feedforward of known/estimated load and
-   arm-gravity, plus stiffer/better-damped arm PD (ζ ≈ 0.3 now). The policy demonstrably does not do it.
-2. **Physical payloads in training** (H6) with palm contact (Part A wrist budget), and a curriculum that can
-   actually reach full load (§1.1).
-3. **Latency DR + smoothness/action history** (H3); stand-still objective (H1).
-4. **Checkpoint selection on curves** (H9) before any comparison.
-5. Force estimation is *not* the bottleneck now (H4/H5) — revisit after 1–2, with a reward that pays for
-   holding position under load. Part A says a static observer is accurate to 1–5 N if it is needed.
+### Addendum (2026-12-08): the arm actions are pinned at their bound
 
-## 4. Code added tonight
+Found while sizing feedforward for the next experiment. The policy's arm action is clipped to ±1 and mapped to
+target = default + scale·a (scale 0.4386 rad for shoulders/elbow/wrist roll, 0.0745 rad for wrist pitch/yaw;
+`clip_actions = 1`). Measured from the logged processed targets (`*_decomp.npz`, alive samples):
+
+- **Unloaded**, at all 9 targets of a 3 × 3 grid spanning `HAND_WORKSPACE_VALID`
+  (x 0.20 / 0.275 / 0.35, z 0.05 / 0.20 / 0.35, `eval_out/partc/final_ws/`, new `WS` group), final
+  checkpoints, 3 seeds: shoulder pitch and elbow at the bound on **100 %** of steps, wrist yaw 100 %,
+  wrist pitch 84–87 %; shoulder roll/yaw and wrist roll never. The raw policy output for those joints is
+  |a| ≈ 2.4–3.9 (it asks for 2–4× the available range). The 8k checkpoints are the same (shoulder pitch
+  0.99–1.00, elbow 0.81–1.00).
+- Unloaded hand error over the grid is 6–24 cm and grows with target height (z 0.05 → 0.35).
+- The bound is the gravity problem: at the hold posture the shoulder sags +0.20 rad and the elbow +0.13 rad
+  below their targets with no load, so `default − scale` is just enough to hold the arm's own weight.
+
+Consequences for Part C:
+- **H2**: "the policy barely moves its targets" is because it cannot — they are already at the bound at
+  0 N. The load-induced sag is not something the current action space lets the policy correct.
+- **H4/H5**: a force signal cannot help joints with no action range left; the null result says nothing
+  yet about the value of force information. Re-test only after the action space has headroom.
+- **Feedforward must enter below the action clip.** Sized at the policy's hold posture (mass at the palm,
+  `analysis/results/ff_feasibility.txt`): 2 kg total needs Δq = −0.24 / −0.20 / −0.089 rad (shoulder pitch /
+  elbow / wrist pitch) = 0.55× / 0.45× / **1.2×** the policy's whole range; 4 kg needs **1.1×** / 0.9× /
+  **2.4×**. All within joint limits; wrist pitch then at 68 % of its 5 N·m limit at 4 kg.
+- Arm self-weight gravity compensation below the clip (or a larger arm action scale) would return the range
+  to the policy. It is a separate intervention from load feedforward and is kept out of the 2 × 2.
+
+### Where this leaves the two objectives
+The goal has two measurable parts, and Part C points to different bottlenecks for each:
+- **Hand accuracy under load:** arm PD sag dominates (H2, 75–82 % of load-induced error); the policy does
+  not compensate.
+- **Whole-body stability while executing the command:** balance loss (H7, H8), latency sensitivity (H3) and
+  limited exposure to load during training (§1.1, H6) dominate. Arm torque is not the binding constraint.
+
+A change can improve one and worsen the other (e.g. stiffer arms reduce sag but couple more load into the
+torso), so the next experiment scores both on the same rollouts: a **matched controller comparison** at a
+load the baseline survives (current controller / load feedforward / retuned damping / both), with 20 ms delay
+in the evaluation from the start. Plan: `docs/NEXT_CONTROLLER_COMPARISON.md`. Retraining with physical palm
+payloads follows it; force estimation is not the bottleneck now (H4/H5), and the deployable estimate enters
+first as the feedforward source (Part A: static observer 1–5 N).
+
+## 4. Matched controller comparison under the frozen policy (2026-12-08)
+
+Design: `docs/NEXT_CONTROLLER_COMPARISON.md`. Harness: `eval/baseline_eval.py` groups `CMP`, `PRE`, `LAT`, `WHY`,
+`GAIN`; analysis `analysis/cmp_analyze.py` (tables: `eval_out/partc/cmp_tables.md`), pre-check
+`analysis/precheck_2x2.py`. Physical palm payload attached at 3 s, released at 13 s (18 s trials), 256 envs,
+deterministic policy. 2 × 2 = load feedforward off/on × arm damping nominal/retuned (ζ = 1 at 1 kg/hand), stiffness
+unchanged. 15 policies (3 seeds × checkpoints 23k–25k); paired effects with a hierarchical bootstrap (seeds,
+then checkpoints). Failed trials stay in every rate's denominator.
+
+### 4.1 Pre-checks
+1. **Bare upper body (plain MuJoCo, fixed pelvis, the policy's pinned hold targets):** arm-only feedforward makes
+   sag *worse* (1 kg/hand: 14 → 24 cm), because the arms stay extended and the load moves into the waist (waist
+   pitch +0.99 rad; at 2 kg/hand the waist folds to its +0.52 rad limit with or without arm feedforward).
+   Feedforward on the **whole chain (waist + arms)** cancels static sag (0.2–0.3 cm). The comparison therefore
+   uses chain feedforward, plus an arm-only cell at 2 kg standing as a check (`analysis/results/precheck_2x2.json`).
+2. **Mid-episode attach** reproduces the equivalent palm-site force step: sag within 0.2 cm, hold error within
+   0.4 cm; the mass adds ≈2.5 cm of onset peak and 2–10 % falls (inertia).
+3. **Feedforward delivery:** processed target = clipped policy target + Δq_ff, max error 0.000 in every run.
+4. **Regression:** the modified harness reproduces the frozen H7 4 kg numbers within 0.012 fall rate.
+Waist actions saturate too under load (waist-pitch target at the bound 58–77 % of steps at 10–20 N/hand).
+
+### 4.2 The 2 × 2 (15 policies)
+
+| cell | controller | falls | load-induced sag (z) | hold hand error | release peak | 1–2.5 Hz arm RMS |
+|---|---|---|---|---|---|---|
+| 2 kg stand | baseline | 8.7 % | −12.2 cm | 17.6 cm | 18.1 cm | 0.024 rad |
+| | damping | 9.6 % | −12.2 | 17.4 | 14.6 | 0.011 |
+| | **feedforward** | 8.8 % | **−2.7** | **8.2** | 6.2 | 0.021 |
+| | both | 9.8 % | −2.7 | 7.9 | 5.7 | 0.010 |
+| | arm-only feedforward | **51 %** | −6.2 | 11.5 | 9.8 | 0.024 |
+| 2 kg walk 0.3 | baseline / feedforward | 3.4 % / **13.3 %** | −12.2 / −3.1 | 17.7 / 8.7 | | |
+| 4 kg stand | baseline / feedforward | 75 % / **100 %** | −18.9 / — | 25.1 / — | | |
+| 4 kg walk 0.3 | baseline / feedforward | 47 % / **100 %** | | | | |
+| 2 kg stand, 20 ms delay | all four controllers | 54–63 % | | | | |
+
+Main effects with 95 % CI at 2 kg standing: feedforward sag +9.5 [+8.3, +11.1] cm, hold error −9.4 [−10.9, −8.4] cm,
+falls +0.1 [−6.5, +4.7] pts; walking falls +9.5 [+2.3, +15.1] pts. Damping: arm oscillation −0.012 [−0.019, −0.007] rad
+(≈ −50 %), hold jitter −0.9 cm, release peak −2.0 cm, hold error −0.3 cm, falls +0.9 [−4.9, +6.1] pts. At 0 kg
+feedforward is inert (C10 = C00), and damping costs ≈ 0.03 m/s of walking speed (CI includes 0). Stepping at zero
+command (7–9 contact switches/s) is unchanged by either mechanism. One-policy previews (damping cutting falls 18
+→ 5 %) did not survive the 15-policy test.
+
+### 4.3 Why feedforward topples the robot (`WHY`, `GAIN`; 6 policies)
+- **Not the onset transient.** Ramping feedforward in over 1 s removes the onset pitch kick (8–32° → 6–10°) and
+  the early CoM excursion, and delays falls by ≈1 s, but falls barely change (3 kg stand 84 → 76 %; 4 kg 100 %).
+- **Not a hidden load cue.** Subtracting Δq_ff from the joint positions the policy observes (so it sees the sag it
+  expects) makes it worse: 100 % falls everywhere, earlier, with 19–47° onset kicks. The policy's response to
+  observed arm sag is itself destabilizing.
+- **Not a static support-polygon violation.** Whole-body CoM relative to mid-foot (payload included): baseline
+  drifts ≈ +2.5 cm in the first second and the policy recovers to ≈ 0 by leaning back 3–4°; feedforward survivors
+  end at the same place (−0.6 cm, lean −3.8°). Holding the hands up moves the whole-body CoM by < 1 cm by geometry.
+  Feedforward failures instead keep drifting forward (+12 to +39 cm just before the fall) and topple forward
+  (76–100 % of falls), 1.2–2.9 s after attach.
+- **The frozen lower body tolerates about half the compensation.** Feedforward gain sweep
+  (`docs/figures/baselines_2026-12-07/fig_FF_gain_tradeoff.png`): at gain 0.5, hold error drops ≈ 30 %
+  (2 kg 17.4 → 11.8 cm; 3 kg 21.8 → 15.9 cm) with falls unchanged (2 kg 8 → 4 %, 3 kg 38 → 39 %); at gain 1.0 falls
+  rise to 10–21 % (2 kg) and 85–87 % (3 kg), and walking speed at 3 kg drops 0.17 → 0.11 m/s.
+
+### 4.4 Where the latency fragility lives (`LAT`, final checkpoints)
+A 20 ms delay on the **leg** actions alone reproduces the full effect: 2 kg standing falls 6 → 47 % (baseline) and
+17 → 59 % (feedforward + damping); the same delay on the waist + arm actions gives 16 %. Unloaded, any of these
+delays costs ≤ 2 % falls. The latency-fragile loop is the loaded balance loop, not the arm loop — consistent with
+damping halving the arm oscillation without changing falls.
+
+### 4.5 Limitations and problems this establishes
+1. **Hand accuracy is limited by the action space, and the limit is removable below the policy.** The arm and
+   waist actions are at their bound even unloaded (addendum), so the policy cannot compensate sag; chain
+   feedforward below the clip removes 78 % of load-induced sag and halves hold error.
+2. **Stability is limited by the lower body's closed-loop balance, which was trained on a sagging, ≈ 3 N/hand
+   world (§1.1).** It cannot absorb a load-compensating upper body: full compensation adds +10 pts falls when
+   walking at 2 kg and fails at ≥ 3 kg; about half the compensation is tolerated. The failure is a slow forward
+   topple in the closed loop, not an onset transient, not a missing load cue and not a static CoM limit.
+3. **Latency kills the loaded balance loop.** 20 ms on the legs alone gives 47–59 % falls at 2 kg; training has
+   no latency randomization.
+4. **Arm damping is a hand-quality fix, not a stability fix.** It halves the 1.5–2 Hz arm oscillation and cuts
+   release overshoot, but does not change falls anywhere.
+5. **Arm-only compensation is worse than none for balance** (51 % vs 9 % falls at 2 kg): the waist is the weak
+   link (Part A pre-check: it folds to its limit at 2 kg/hand with fixed targets).
+
+Decision (table in the plan): "feedforward cuts sag at 2 kg and destabilizes at 4 kg" — a load-compensating upper
+body needs a lower body trained to anticipate its reaction. The concrete next experiment is to retrain the legs
+(or the whole policy) with chain feedforward in the loop, physical palm payloads on their own difficulty axis
+(§1.1), widened arm/waist action range or feedforward below the clip, and 0–20 ms latency DR, then rerun
+this exact comparison. Until then, half-gain feedforward is a safe interim improvement for hand accuracy.
+
+## 5. Code added
 - `analysis/g1_arm_model.py`, `analysis/arm_load_budget.py`, `analysis/arm_observer_check.py`, `analysis/h2_decompose.py`
 - `baselines/run_segment.py`, `baselines/train.sbatch`, `baselines/eval.sbatch`
 - `eval/baseline_eval.py` (Part C harness), `eval/curriculum_diag.py` (§1.1)
