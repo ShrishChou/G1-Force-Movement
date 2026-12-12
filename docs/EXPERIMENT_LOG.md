@@ -417,11 +417,866 @@ body needs a lower body trained to anticipate its reaction. The concrete next ex
 (§1.1), widened arm/waist action range or feedforward below the clip, and 0–20 ms latency DR, then rerun
 this exact comparison. Until then, half-gain feedforward is a safe interim improvement for hand accuracy.
 
-## 5. Code added
+## 5. Milestone: 2 kg carry at 0.3 m/s with both palms within 2 cm (2026-12-08)
+
+Milestone and steps from the review: (1) absolute accuracy with the pelvis fixed, (2) does it survive standing and
+walking, (4) score the task itself. Harness groups `ACC`, `BAL`, `ARMS`; tables `eval_out/partc/{acc,bal,arms}/`;
+`analysis/acc_table.py`, `analysis/ref_controller_tune.py`.
+
+**Task metric** (`summarize_task`): a trial succeeds only if the robot is upright the whole trial, its achieved
+speed is within 20 % of the command (standing: drift < 0.06 m/s), and both palms are simultaneously within 2 cm for
+≥ 95 % of the settled carry window (5–13 s; payload attached at 3 s, released at 13 s). Success fraction is over
+all trials (failed trials in the denominator). Pickup and release peaks reported separately.
+
+**Reference upper body** (`Rig.setup_ref/compute_ref`): IK posture for the commanded palms (waist at −0.30 rad, the
+policy's habitual lean), plus gravity compensation of waist + arms from the simulator's bias forces (an attached
+payload is part of the model, so this is known-load compensation), plus a slow integral Cartesian palm
+correction (k_i = 0.01 per 20 ms step; ≥ 0.03 rings once a payload lowers the arm mode). Targets enter below the
+action clip, clamped to joint limits. **Fixed pelvis** = pelvis lifted 5 cm, teleported each step, the whole
+robot's gravity wrench applied at the pelvis (otherwise the base free-falls between teleports and the arms feel
+reduced gravity), legs held at default.
+
+### 5.1 Step 1 — absolute accuracy, pelvis fixed (3 × 3 grid, 3 seeds; steady hold 10–13 s)
+
+| | targets passing (both palms ≤ 2 cm, ≥ 95 % of steady hold) | mean worst-palm error |
+|---|---|---|
+| policy upper body, 0 kg | 0 / 9 | 5.7–30.3 cm |
+| policy + chain known-load feedforward, 2 kg | 0 / 9 | 5.5–29.3 cm |
+| **reference controller, 0 kg** | **9 / 9** (100 % of samples) | 0.0–0.2 cm |
+| **reference controller, 2 kg** | **7 / 9** | 0.0–0.1 cm at the 7; 0.5, 2.0, 6.7 cm at (0.35, 0.20) / (0.275, 0.35) / (0.35, 0.35) |
+
+Where the error enters (signed, pelvis frame, both hands; `eval_out/partc/acc/acc_table.md`):
+- **Policy:** the palm barely moves with the command. Actual x stays at 0.30–0.31 m for commanded x 0.20–0.35 m, and
+  actual z at 0.06–0.09 m for commanded z 0.05–0.35 m. Both parts are wrong. **Aim** (FK of the commanded joints
+  vs command) is off in x in proportion to the target (+12.7 / +5.2 / −2.5 cm at x 0.20 / 0.275 / 0.35), because the
+  commands sit at the action bound (addendum §3). **Reach** (actual vs FK of the command) adds 11–14 cm of downward
+  sag. Known-load feedforward removes the load part but not the self-weight sag.
+- **Reference controller:** aim error ≤ 0.4 cm and reach error ≤ 1.1 cm at every target unloaded.
+- **The 2 kg failures are a waist-range limit, not torque.** Compensating 1 kg/hand at x = 0.35 m through the
+  waist's soft position loop (K = 28.5 N·m/rad) needs a waist-pitch target of −0.586 rad at (0.35, 0.20) and
+  −0.632 rad at (0.35, 0.35), beyond the ±0.52 rad joint range; (0.275, 0.35) needs −0.519. The torque involved,
+  8–9.5 N·m, is well inside the 50 N·m effort limit. Arm joints stay ≤ 36 % of their limits. Fix: waist
+  stiffness (or torque commands), not a stronger motor.
+- Convergence: the blend from the policy's targets plus the slow integral take ≈ 2 s to settle (first entry into
+  the 2 cm band 0.5–2.6 s); pickup peaks 1–7 cm (up to 15–40 cm at the failing far targets).
+
+### 5.2 Step 2 — fixed pelvis → standing → walking (centre target (0.275, ±0.15, 0.20), 3 seeds)
+
+| upper body | fixed pelvis | free standing | walking 0.3 m/s |
+|---|---|---|---|
+| policy (+ half-gain chain feedforward at 2 kg) | 0 % success; 13–15 cm (0 kg), 18–20 cm (2 kg) | 0 %; 8.5–9.6 / 15.6–16.2 cm; upright 100 / 96 % | 0 %; 8.5–10.1 / 15.7–16.7 cm; upright 100 / 99 %; 0.28–0.29 m/s |
+| **reference controller** | **100 % success; 0.4 cm** (0 and 2 kg, 0 and 20 ms) | **0 % upright** | **0 % upright** |
+
+With a 20 ms delay the policy at 2 kg drops to 63 % upright standing and 82 % walking; its hand error is unchanged.
+Policy palm error is flat across gait phases (2 kg walking: 17.2 cm double support, 16.8 / 17.9 cm single support),
+so its error is static sag, not a single-support effect.
+
+**Why the accurate upper body cannot stand on the current walker** (`BAL` hold variants, `ARMS`; 3 seeds):
+
+| what replaces the policy's upper-body actions | upright 0 kg stand / walk | upright 2 kg stand / walk |
+|---|---|---|
+| nothing (policy) | 100 / 100 % | 96 / 99 % |
+| policy's own mean targets, arms only, held constant | 91 / 100 % | 32 / 90 % |
+| policy's own mean targets, waist only, held constant | 1 / 69 % | — |
+| policy's own mean targets, waist + arms, held constant | 0 / 16 % | — |
+| arms: policy posture + gravity compensation | 4 / 86 % | 0 / 1 % |
+| arms: + palm feedback, or IK posture, or full reference | 0 / 0 % | 0 / 0 % |
+
+All runs blend from the policy's targets over 2 s and solve the IK at the policy's own waist lean, so these are not
+switching transients. The falls come at 1.6–1.9 s, as the blend reaches 80–95 %.
+
+1. **The walker uses its waist as a balance actuator.** Freezing the waist at the policy's own mean target kills
+   standing (1 % upright) and hurts walking (69 %, 0.19 vs 0.29 m/s).
+2. **It also depends on its arms behaving like its own sagging, compliant limbs.** Freezing the arms at its own
+   posture is tolerated (91–100 % unloaded), but making them hold their weight (gravity compensation) or track
+   (feedback, IK posture) is not: pelvis-pitch oscillation jumps from 1–4° to 10–15° and the robot falls, even
+   unloaded.
+
+### 5.3 Decision (step 2 branch)
+The fixed robot reaches 2 cm (9 / 9 targets unloaded, 7 / 9 at 2 kg, centre target 0.4 cm at 2 kg) and the standing
+robot loses it entirely. The loss is not gradual degradation from balance motion; the current walker cannot host
+an accurate upper body at all. So:
+- **Reward tuning on the current walker cannot reach the milestone.** The arms are at their action bound, and any
+  arm behaviour other than the policy's own destabilizes it.
+- **The next experiment is step 3: retrain balance around the deployed upper body.** Use the reference controller
+  as the arm (and waist-compensation) layer during locomotion training, so the lower body learns with an accurate,
+  load-compensating upper body in the loop, and so the waist's dual role (balance actuator vs load carrier) is
+  learned with the arms' true behaviour. Add physical palm payloads on their own difficulty axis, 0–20 ms action
+  delay, and the task success metric above for curriculum advancement and evaluation.
+- **Prerequisite:** waist stiffness (or torque-mode waist compensation) so far-reach 2 kg poses don't run out of
+  waist range; the reward 2 × 2 from the review comes after the upper body has authority.
+- **Milestone baseline to beat:** 0 % success at 2 kg / 0.3 m/s (palms 15.7–16.7 cm off, 99 % upright, 0.28 m/s);
+  with 20 ms delay 82 % upright.
+
+### 5.4 Removing the cap, and sharing the waist (`UNCAP`, 3 seeds)
+Which limits are physical: the action range (±0.44 rad arms, ±0.074 rad wrist pitch/yaw) and the PD stiffnesses
+are software choices; the waist-pitch joint range (±0.52 rad) comes from the robot model; effort limits are
+motor limits. The §5.1 waist failure came from applying compensation as a setpoint offset τ/K and clamping that
+setpoint to the joint range; the joint itself never reached the range, and the torque needed (8–9.5 N·m) is far
+below the 50 N·m limit. Applying the same compensation as feedforward joint torque (`ref_comp="torque"`,
+`qfrc_applied`, clipped to effort limits; on hardware a feedforward-torque term in the low-level command):
+- **Pelvis fixed, 2 kg:** (0.35, 0.35) 6.7 → 0.7 cm, (0.35, 0.20) 0.4 cm (success 100 %), (0.275, 0.35) 0.7 cm.
+  Remaining shortfall is settling after pickup (88–93 % of the hold within 2 cm vs the 95 % bar; pickup peaks
+  5–6 cm), not steady-state error.
+- **Shared waist:** the walker keeps its waist setpoint and the known payload's waist torque is added on top. It is
+  tolerated (96–100 % upright at 2 kg) but does not help the palms, which still sag 17–18 cm under the policy's arms.
+- **Reference arms in torque mode, walker owning the waist (plus the added waist torque): 0 % upright,** even
+  unloaded. Same with the reference owning the whole upper body.
+
+So the falls are not two controllers fighting over the waist: with the waist fully owned by the walker, and only
+an additive torque on it, accurate arms alone still topple it. The walker's balance is tied to the behaviour of
+its own arms (sagging, saturated commands; §5.2). The workable sharing contract for a retrain is
+"walker setpoint + additive load torque on the waist", which this test shows is tolerated.
+
+## 6. Retrained "uncapped" walker (2026-12-08/09)
+
+**Setup** (`CARRY_UNCAPPED=1`, `src/humanoid_carry_mjlab/mdp/uncapped.py`, stage `s2u` in `baselines/run_segment.py`):
+- gravity compensation of the waist and arms as feedforward joint torque from the simulator's bias forces,
+  every physics substep, clipped to effort limits (an attached payload is part of the model, so the known load is
+  included);
+- wrist pitch/yaw action range raised from ±0.074 to ±0.44 rad; the policy keeps the waist;
+- per-episode palm payload 0–m_max kg (20 % empty, split 40–60 %); m_max curriculum +0.25 kg when the fall EMA
+  < 0.10 and the hand-error EMA < 5 cm, −0.25 kg when falls > 0.25, cap 6 kg; state persisted across resumes;
+- 0 / 20 ms action delay per episode (50 %); a 2 cm-sensitive tracking reward (std 0.03) next to the old one;
+  force field and force command off.
+- Warm start from the torso-load walkers, 1024 envs, 16 000 it, seeds 0/1/2 (SLURM 32326659–61), 4.6–4.9 h each
+  at 1.03 s/it. Final payload curriculum m_max 5.3 / 2.9 / 4.7 kg.
+
+**Evaluation:** validation (VAL: target (0.30, ±0.15, 0.15), 1.5 kg walking 0 / 20 ms, 3 kg standing) on every 1000-it
+checkpoint; selection by smoothed VAL success (`analysis/select_ckpt.py`); held-out test (MILE: milestone target, 0–4
+kg, stand / walk, 0 / 20 ms; 9-target grid at 2 kg walking; 10 / 20 N·s torso pushes) on the selected, final and 4k
+checkpoints, and on the baseline walkers. `analysis/milestone_compare.py` → `eval_out/partc/milestone_summary.md`,
+`fig_milestone_load_sweep.png`, `fig_milestone_frames_s0.png`; per-condition breakdown
+`eval_out/partc/milestone_breakdown.txt`. 267 videos (4 matched trials × 4–6 conditions × each policy) in
+`eval_out/partc/{mile_base,mile_unc_4k,mile_unc_sel,mile_unc_final}/seed*/videos/`; file names carry the palm
+outcome (SUCCESS = upright and both palms ≤ 2 cm for ≥ 95 % of the carry; speed is not in the file label).
+
+### 6.1 Results (3 seeds; 2 kg walking at 0.3 m/s unless noted)
+
+| | baseline | new, 4k (before vel. curriculum switch) | new, VAL-selected | new, final 16k |
+|---|---|---|---|---|
+| palm error | 21 cm | **1.0–1.5 cm** | 1.1–1.3 cm | 1.3–1.4 cm |
+| time both palms ≤ 2 cm | 0 % | 76 % | 85 % | 74 % |
+| achieved speed (cmd 0.3) | 0.27 m/s | 0.21–0.28 m/s | 0.02–0.21 m/s | ≈ 0 m/s |
+| upright | 93 % | 100 % | 100 % | 100 % |
+| upright, 20 ms delay | 76 % | 100 % | 100 % | 100 % |
+| upright, 4 kg walking | 40 % | 75 % (s2 25 %) | 97 % | 100 % |
+| upright, 20 N·s push | 17 % | 39 % | 34 % | 53 % |
+| strict task success | 0 % | 2 % (9 % unloaded) | 2 % | 0 % |
+
+### 6.2 What this shows
+1. **The uncapped plant solves palm accuracy and much of the stability problem.** Across every load (0–4 kg),
+   stand/walk and delay, palm error is 1–2.3 cm against 8.5–29 cm for the baseline, and it stays upright far
+   more (100 % vs 76 % with 20 ms delay at 2 kg).
+2. **Walking collapses at iteration ≈ 5000 in all three seeds**, exactly when the inherited velocity curriculum
+   (`CARRY_VEL_CURRICULUM_STEP`, default 5000 it) widens the command range to v_x up to 2 m/s and v_y ±1 m/s. In
+   training, planar velocity error jumps 0.7 → 2.0 and the velocity reward 0.29 → 0.10; the policy stops walking
+   and keeps the hand reward. Checkpoints after the switch stand still when asked to walk (−0.12…+0.08 m/s). The
+   selection rule could not rescue this because strict success is near zero everywhere on VAL.
+3. **Before the switch the walker carries while walking**, but still misses the milestone on two criteria:
+   speed (0.20–0.28 vs the 0.24–0.36 m/s band) and palm consistency (within 2 cm 76 % of the carry, not 95 %;
+   mean 1.0–1.5 cm with excursions).
+4. Pushes remain weak (20 N·s: 34–53 % upright, from 17 %).
+
+### 6.2a What these evaluations do and do not test (2026-12-09)
+- **The payload is welded, not held.** "Payload" in `MILE`/`BAL`/`CMP`/`H6` is extra rigid mass added to each
+  `wrist_yaw_link` with its CoM at the palm site. The hand feels the mass's weight and inertia, but there is no
+  object, no contact and no friction. It cannot slip or drop however hard or softly the hands press. Nothing in
+  these trials measures or requires an inward (squeeze) force.
+- **The hands are position-controlled only.** The command is a palm position per hand. The uncapped walker's
+  force command is fixed at zero, and its rewards score position tracking only. (Stage-2's `hand_wrench` force /
+  stiffness command exists, but in training it was sampled independently of any real contact, and it is off in
+  the uncapped walker.)
+- **Push directions are world-frame, not body-frame.** `torso_push` applies the impulse in the world frame
+  (`write_external_wrench_to_sim`), and resets randomize the robot's heading over ±180°. So "back" and "lat" are
+  both effectively random horizontal directions relative to the robot. The H8 statement "backward vs lateral
+  barely matters" and the `push*_back/lat` labels in §6 must be read that way. Magnitudes are right (10 / 20 N·s
+  as 100 / 200 N for 0.1 s on the torso).
+
+### 6.3 Next iteration
+Pin the velocity curriculum to the easy range for the whole run (`CARRY_VEL_CURRICULUM_STEP` beyond the run length;
+the milestone needs 0.3 m/s), add walking speed to the payload-curriculum gate so load cannot advance while the
+robot stops walking, and select checkpoints on the task metric's components (speed and palm time) instead of
+strict success. Same seeds, same budget, same evaluation.
+
+## 8. Forces on the hands in every direction, with full information (2026-12-09)
+
+**Question.** If the robot is told exactly what force acts on its hands, can it keep walking with the palms in
+place, for forces in any direction (down for a box, backward for pushing a trolley, forward for pulling, up, sideways
+and everything in between)? Scope: the hands only have to hold their position against the force; how much torque the
+arms need is reported but not treated as a limit.
+
+**Force model.** A force per hand at the palm site (`{side}_hand_grasp`, on `wrist_yaw_link`, so the wrist joints
+carry it), in the robot's heading frame (yaw only), "force ON the hand": box weight = down, pushing a trolley =
+backward on the hands, pulling = forward. This replaces the welded payload (§6.2a) as the load model.
+
+### 8.1 Computed limits (static, whole body; `analysis/wholebody_force_limits.py`)
+For each direction (30° azimuth × 15° elevation, 134 directions), both hands the same force: the largest force per
+hand for which a balanced whole-body posture exists. The balance strategy is searched: pelvis shift fore/aft ±12 cm,
+sideways ±15 cm, height −12/+3 cm, lean ±20° pitch / ±14° roll, feet planted (legs by IK), hands fixed in the pelvis
+frame at the task target (arms by IK). For a posture, static equilibrium with point contacts at the sole corners is
+linear in the contact forces and the force size, so the limit is one LP (Nelder–Mead over the posture, 3 starts +
+restart). Constraints are added in layers to name the limiting part: tip (CoP inside the feet) → + friction (μ = 0.6,
+MuJoCo's pyramid) → + 12 leg joint torque limits → + 3 waist joints (= whole robot, arms excluded). Stances: both
+feet (standing), staggered feet (one foot 15 cm ahead), single support on the worse foot (the hardest instant of a
+step; a static lower bound for walking, since a walker can also step). Three hand targets: `carry` (milestone,
+palms ~0.96 m high), `low` (~0.81 m), `reach` (~1.06 m). 3752 LPs-optimisations, 40 min on 32 CPUs. Full tables:
+`analysis/results/wholebody_limits/summary.md`; figures `docs/figures/wholebody_limits/fig_limit_{maps,parts,slices}.png`.
+
+| force on the hands (`carry`) | standing | limited by | staggered feet | single support | arm torque needed at that limit |
+|---|---|---|---|---|---|
+| down (box) | 130 N | waist pitch torque (tip/slip: none) | 130 | 128 | 1.9 × rating (wrist pitch) |
+| up | 80 | tipping | 91 | 70 | 1.2 × |
+| forward (pull) | **35** | tipping (toes) | 50 | 35 | 0.7 × |
+| backward (push trolley) | 51 | tipping (heels) | 64 | 48 | 0.5 × |
+| left / right | 45 | foot slipping | 47 | **10** | 0.2 × |
+| forward-down 45° | 52 | tipping | 75 | 53 | 1.6 × |
+| backward-down 45° | 155 | waist pitch torque | 200 | 150 | 1.7 × |
+| forward-up 45° | 55 | tipping | 72 | 53 | 0.6 × |
+| backward-up 45° | 43 | tipping | 51 | 40 | 1.0 × |
+
+- Standing, the weakest direction is a straight **forward pull (35 N/hand)**; the median over all directions is
+  65 N/hand and every direction allows ≥ 20 N. Horizontal and upward forces are limited by **tipping** (the CoP
+  reaching the toe or heel edge), not by any motor; sideways forces by **friction**. Only down and backward-down are
+  limited by a motor, the **waist pitch** (50 N·m), at 130–155 N/hand — leg torque would allow 300–600 N.
+- A **staggered stance** raises the fore/aft limits by 25–45 % (pull 35 → 50, push 51 → 64): stepping one foot back
+  is the cheapest balance strategy for trolley work.
+- **Single support** (the worst instant of a step) is the same as standing for fore/aft and vertical forces but
+  collapses sideways (45 → 10 N/hand): a ~7 cm-wide foot cannot resist a lateral pull at hand height without
+  stepping. A walker must handle lateral forces by foot placement, not by leaning — the static bound is
+  pessimistic there.
+- Lower hands help slightly (`low`: pull 43 N), higher/further hands hurt (`reach`: pull 30 N).
+- The arms would need up to ~2 × their rating for the large downward loads (wrist pitch, 5 N·m) — the arm budget
+  of Part A, deliberately not limiting here.
+- The balance strategy found is the expected one: lean and shift against the force (pull: pelvis 12 cm back, CoM
+  7 cm behind the feet centre; push: pelvis forward, 20° forward lean, CoM 17 cm ahead).
+
+### 8.2 The current walker with full arm information (`eval/wrench_sweep.py`, no training)
+The uncapped walker (§6, 4k checkpoints, 3 seeds), with the exact −JᵀF feedforward on waist + arms (the arms are
+told the force; the legs are not — this walker has no force input). Grid: 42 directions (45° azimuth × elevations
+±60/±30/0 + up + down) × 0–80 N/hand × 3 trials, force ramped in over 1 s and held 9 s, walking 0.3 m/s or standing.
+`analysis/results/wholebody_limits/sweep_unc4k.md`, `docs/figures/wholebody_limits/fig_sweep_unc4k_{curves,maps}.png`,
+videos `~/orcd/scratch/G1FM/wrench_unc4k/` (20 N, 10 directions).
+
+| force per hand (walking, feedforward on) | 10 N | 20 N | 30 N |
+|---|---|---|---|
+| down | 100 % upright | 78 % | 22 % |
+| up | 100 % | 100 % | 56 % |
+| forward | 100 % (dragged to 0.93 m/s) | 0 % | 0 % |
+| backward | 22 % | 0 % | 0 % |
+| sideways | 33 % | 0 % | 0 % |
+
+While upright the palms stay within 1.2–2.5 cm and oscillate < 2 cm: **the arm feedforward works; the body does
+not resist.** A horizontal force drags the walker (10 N forward → 0.93 m/s; backward → −0.9 m/s) and it falls,
+because it was never trained to lean into a hand force. Without the feedforward everything is worse (10 N down:
+67 % upright, palm error 9.5 cm). The walker reaches ~25–60 % of the static standing limit downward and ~0–20 %
+horizontally.
+
+### 8.3 Walker trained with full information (`CARRY_PALM_WRENCH=1`, stage `s2w`)
+`src/humanoid_carry_mjlab/mdp/palm_wrench.py`: palm forces in all directions (uniform on the sphere; both hands the
+same 55 %, one hand 15 %, independent 20 %, none 10 %), ramp 0.1–1 s / hold 2–6 s / release, repeating. Magnitude
+= ρ × the static standing limit for that direction (capped 100 N), ρ ~ U(0, ρ_max); ρ_max curriculum +0.05 when
+falls < 10 %, hand error < 4 cm AND velocity error < 0.25 m/s (the load may not grow while the robot stops walking,
+§6.2). Full information: the actor and critic observe both hands' force (heading frame), and the −JᵀF feedforward
+cancels it on the waist + arms (gravity part clipped at the rating as before; the JᵀF part up to 4 × rating). Palm
+steadiness reward exp(−|v_palm,pelvis|²/0.1²). Walking command range pinned to the easy stage for the whole run.
+Warm start from the 4k uncapped walkers, 12 000 it, seeds 0/1/2 (SLURM 32405756/68/76), wandb `wr-s2w-seed*`;
+sweeps (walk, stand, walk + 20 ms delay) chained after each run.
+
+**First attempt (`wr-s2w-seed*`, cancelled at ~1.5k it).** Two problems. (1) The force curriculum never advanced:
+the velocity gate (0.25 m/s) was below this walker's normal velocity-tracking error with almost no force (≈ 0.30
+m/s), so ρ_max fell to its floor (0.05, ~1 N mean force). (2) Seed 2 collapsed at it ≈ 1020 (episode length 900 →
+40, every episode a fall) with ~1 N forces: the per-update policy KL grew 0.07 → 0.5 → 17 → 800 over 1000 it under the
+recipe's **fixed learning rate** (3e-4) with action std ≈ 0.15. The same creep exists in the uncapped run (KL ≈ 0.1
+for most of it, 78 at 15k, episode length dipping) — it is a recipe instability, made faster here by the fresh
+optimizer (the observation size changed). **Relaunch (`wr2-s2w-seed*`, SLURM 32408935/41/47):** adaptive learning
+rate (rsl_rl schedule, desired KL 0.01; `CARRY_LR_SCHEDULE`, `CARRY_DESIRED_KL`) and velocity gate 0.40 m/s
+(`CARRY_PALM_ADV_VEL_ERR`); everything else unchanged.
+
+**Interim (2026-12-09 15:30): curriculum and a mid-run test.** Stable (KL ≈ 0.015, no collapse). ρ_max rose 0.1 →
+0.35–0.45 by it ≈ 4000 and has oscillated there since (training fall rate 0.06–0.34 around the 0.10 / 0.25 gate):
+the curriculum plateaus at ~40 % of the static limit. Sweep of the 7500-it checkpoints (walking, 3 seeds; full
+table `analysis/results/wholebody_limits/sweep_s2w_it7500.md`), upright fraction by elevation band, all azimuths:
+
+| force per hand | 10 N | 20 N | 30 N | 45 N |
+|---|---|---|---|---|
+| down | 1.00 (before 1.00) | 1.00 (0.78) | 1.00 (0.22) | 0.78 (0) |
+| −30° | 1.00 (0.83) | 1.00 (0.03) | 0.64 (0) | 0.10 |
+| horizontal | 1.00 (0.64) | 0.89 (0.10) | 0.24 (0) | 0.03 |
+| +30° | 1.00 (0.72) | 0.99 (0.22) | 0.43 (0) | 0 |
+| up | 1.00 (1.00) | 1.00 (1.00) | 1.00 (0.56) | 0 |
+
+Palms: 0.7–0.9 cm, oscillation 0.5 cm, within 2 cm 99–100 % of the hold at 0–10 N in every direction; 75–90 % at 20 N.
+Pushing (backward on the hands) 10–20 N: walks at 0.24–0.25 m/s, palms 1.0–1.4 cm (before: fell at 10 N). Pull
+(forward) 20 N: 0.32 m/s (before: dragged to 0.93 m/s at 10 N, fell at 20). **New problem: walking speed.** Unloaded
+0.21 m/s (commanded 0.30; before 0.27), and under a downward load it slows and then walks backward (10 N +0.08, 20 N
+−0.08, 30 N −0.24 m/s) — the global velocity-error gate (EMA ≈ 0.33 over all commands) does not see it. Sideways is
+the weakest direction (20 N: palms within 2 cm 46 % of the time, 0.12 m/s; 30 N falls), as the single-support bound
+predicted.
+
+### 8.4 Why the full-information walker falls (`eval/fall_diag.py`, `analysis/fall_hazard.py`)
+Training env (random omnidirectional commands vx −0.5…1.0, vy ±0.5, yaw ±1 rad/s, heading targets; random pushes
+every 1–3 s up to 0.5 m/s; friction 0.3–1.2; CoM / encoder DR), 8k checkpoints of seeds 0 and 1, force level fixed,
+2048 envs × 40 s; a 1 s window kept before each fall (3033 falls at ρ = 0.4).
+
+| condition | falls per env-minute |
+|---|---|
+| no hand force | 0.07 |
+| ρ = 0.4 (training level), pushes off | 0.43–0.56 |
+| ρ = 0.4, pushes on | 0.54–0.69 |
+| ρ = 0.8 | 3.8 |
+
+Hazard ratios (condition 0.5 s before the fall vs ordinary moments): force 20–30 N/hand 4.1×, 30–45 N 10.5×
+(< 10 N: 0.2×); downward-diagonal forces (el −30° … −90°) 2.0–2.2× (they are also the largest in N), upward 0.2–0.5×;
+sideways / back-diagonal horizontal 1.2–1.4×; force direction relative to the walking command: no effect (0.9–1.2);
+commanded speed > 0.8 m/s 1.4×, turn rate > 0.75 rad/s 1.4×; leg torques never above 80 % of rating. **Foot slip
+precedes the falls**: slip > 0.2 m/s in 33 % of falls 1 s before (10 % of ordinary moments), 57 % at −0.5 s, 65 % at
+−0.26 s, while base speed rises 0.61 → 1.02 → 1.43 m/s (median command 0.48) and the robot is on one foot 84 % of the
+time. Mechanism: the force drags or tips the walker, it hurries its steps, a stance foot slides (friction down to
+0.3 in training; the static limits assumed 0.6), and it falls. Hand forces, not the random pushes, cause the falls;
+motors are not the limit.
+
+Literature (see the answer of 2026-12-09): FALCON (arXiv 2505.06776, G1): no force/CoM/ZMP input, 3D torque-limit-
+aware force curriculum, saturates at 0.6 of the feasible force; HULK (arXiv 2610.08970, G1): force-aware capture
+point ξ_f = ξ + Δp_CoP as a training-time barrier + MPC centroidal guidance, privileged critic (base velocity, foot
+contact forces, CoM references), balance metric −35.7 %, max push 110 → 130 N; Murooka et al. (arXiv 2505.24116):
+closed-form extended ZMP for hand forces, ẑ = κz − γ, κ = 1 − Σf_z/(mg), γ = Σ[p_z f_xy − p_xy f_z]/(mg). For the G1
+(m g = 327 N, palms 0.96 m): the CoM must sit 5.9 / 11.7 / 17.6 / 26.4 cm from the ZMP at 10 / 20 / 30 / 45 N per hand
+horizontal, against a 21 × 7 cm foot.
+
+### 8.5 Final results of the full-information walker (12 000 it, 3 seeds)
+All three seeds finished. The curriculum stayed at ρ_max = 0.45 from it ≈ 4000 to the end, blocked by the fall gate
+(final training fall EMA 0.10 / 0.23 / 0.15; hand-error EMA 0.03; velocity-error EMA 0.31–0.32). Full tables:
+`analysis/results/wrench_sweep/s2w_final.md` (walk, stand, walk + 1-step delay, it7500 for comparison).
+
+Both hands the same force, walking forward at 0.3 m/s (upright / largest force ≥ 90 % upright):
+down 45 N (30 N: 100 %, palms 1.5 cm, but vx −0.08 m/s, i.e. walking backward); up 30 N; forward (pull on the
+robot) 20 N, at 30 N 22 % upright and dragged to 0.50 m/s; backward (push) 20 N; sideways 10–20 N; back-down 30°
+30 N. Median over 42 directions: 20 N upright, 10 N "held" (palms ≤ 2 cm and ≥ 0.2 m/s). Standing is **not**
+better than walking: sideways 10 N standing against a 45 N static limit, so the gap there is learned, not physical.
+A 20 ms observation delay costs little (upright median unchanged). Compared with it7500, the final checkpoint gains
+about one magnitude step in a few directions (down 30 → 45 N, back-down held 10 → 30 N).
+
+**Omnidirectional walking** (`eval_out/wrench/s2w_omni`, 8 walking headings × 26 force directions × 0–30 N × 2
+trials × 3 seeds = 4992 runs). Upright fraction is the same for every walking heading (0–20 N: 91–100 %; 30 N:
+45–58 %), so walking direction is not the problem; force size is. Speed along the command drops from 0.21–0.26
+(0 N) to 0.07–0.23 m/s (30 N); palm error 0.8 → 2.2 cm. By force class at 30 N: down 100 %, up 75 %, diagonal
+53 %, horizontal 29 %.
+
+Videos (30 N, seed 0): `~/orcd/scratch/G1FM/wrench_s2w/`.
+
+### 8.6 Second Stage-1 run: per-direction curriculum, carried mass, and a balance model (2026-12-09)
+Two variants, 3 seeds each, warm-started from the final s2w walkers (`model_11999.pt`), 12 000 it, adaptive LR.
+The earlier s2w runs are the "nothing changed" reference.
+
+Both variants (`CARRY_PALM_V2=1`, `mdp/palm_wrench.py`):
+- **One force level per direction band** (down, down-diagonal, horizontal front/back, horizontal sideways,
+  up-diagonal, up), starting at 0.4 of the static limit. Every 150 iterations each band moves ±0.05 on its own falls
+  per loaded env-minute (advance < 0.4, retreat > 1.0); a fall counts against the band whose load was on, or had
+  just been released. FALCON's feasibility-normalised curriculum, per direction (§8.5: the global level was held
+  back by the hardest directions).
+- **Speed gate along the command**, per band: the band may grow only if, under its load, the walker stays within
+  0.10 m/s of its unloaded speed along the command (§8.3: it walked backward under downward loads).
+- **Carried-mass episodes** (20 %): a real mass at each palm for the whole episode, up to the down band's level ×
+  the downward limit / g, so the load includes m·a as well as m·g. No palm force in those episodes; the force
+  observation reports the weight.
+
+Balance-model variant only (`CARRY_PALM_BALANCE=1`, `mdp/palm_balance.py`):
+- **Actor + critic observation**: extended-ZMP terms of Murooka et al., [2(κ − 1), 5 (static ZMP − feet
+  midpoint)] in the heading frame, from the known forces, hand positions and whole-body CoM.
+- **Critic only**: CoM relative to the pelvis, CoM velocity, force-aware capture point relative to the nearest
+  support point, foot friction, carried mass.
+- **Reward**: force-aware capture point ξ_f = c + ((v − v_cmd)/ω + γ)/κ kept within 5 cm of the support (segment
+  between the feet in contact), −1 × (1 − exp(−excess²/0.1²)); HULK's barrier as a reward. The velocity is taken
+  relative to the command, so walking as commanded is free but being dragged is penalised.
+- **Foot slip penalised at every command**, −1 × Σ_contact |v_foot|² (the stock term is off when standing).
+
+Stages `s2w2` (balance) and `s2w2c` (control) in `baselines/run_segment.py`; launcher `baselines/submit_s2w2.sh`;
+runs `wr3-bal-seed*`, `wr3-ctl-seed*`; sweeps to `eval_out/wrench/wr3_{bal,ctl}[_omni]/`.
+Check before launch (`eval/smoke_balance.py`, robot held at its default pose, hands 0.63 m high): 30 N forward or
+sideways per hand moves the predicted ZMP 0.116 m = 2 h F / (M g); 30 N down per hand gives κ = 1.183 = 1 + 60/327.
+40-iteration training test of both variants from the s2w checkpoint: new inputs zero-padded (actor 118 → 121, critic
+131 → 144), per-band levels moved independently, mass episodes active. (The estimator losses are NaN, as in every
+earlier run: the force-estimator head gets no samples in this plant; policy and value losses unaffected.)
+Launched 2026-12-09 ~19:00: training SLURM 32450137/41/45 (balance), 32450149/53/57 (control); sweeps chained.
+
+**Interim (2026-12-09 23:45).** Balance seeds 0 and 2 finished; balance seed 1 at 7.5k, control seeds at 1.5k / 9.0k
+/ 8.5k (repeated preemptions). Training-time picture, both variants alike:
+- The per-band levels settled within ~1000 it and barely moved after: down 0.35–0.40, down-diagonal 0.30–0.35,
+  front/back 0.45–0.50, sideways 0.35–0.40, up-diagonal 0.50–0.55, up 0.50–0.60 of the static limit. Falls per
+  loaded env-minute sit at 0.4–0.9, between the advance (0.4) and retreat (1.0) thresholds, and do not fall with
+  training. The speed gate is not what holds them (loaded minus unloaded deficit 0.01–0.06 m/s).
+- Balance vs control: the same fall fraction per episode (0.20–0.28), episode length (~930 of 1000) and foot slip
+  (0.075–0.08 m/s). In the balance runs the capture point's excess beyond the support fell from 0.17 m to 0.06 m
+  (not measured in the control runs).
+- **The adaptive learning rate sits at 1–2 × 10⁻⁵ for almost the whole run, in these runs and in the s2w runs**
+  (the recipe's fixed rate is 3 × 10⁻⁴): with action std ≈ 0.10–0.11, desired KL 0.01 throttles the step size
+  15–30×. This is a likely reason neither run improves after the first ~1000 it.
+
+**Learning-rate test (launched 2026-12-10 ~00:10).** The finished balance walkers (seeds 0, 2) continued for 3000 it,
+curriculum resumed where each ended: `s2w2k` desired KL 0.03 (adaptive), `s2w2f` fixed LR 1 × 10⁻⁴ with the action
+std floor raised 0.10 → 0.15 (`CARRY_LR`, `CARRY_ACTION_STD_MIN`). Runs `lrk-bal-seed{0,2}` (SLURM 32474386/90),
+`lrf-bal-seed{0,2}` (32474393/99); walk and all-directions sweeps chained (`eval_out/wrench/lr{k,f}_bal[_omni]`).
+Reference: the same runs' last 3000 it, over which the levels moved by at most one 0.05 step. Success = the band
+levels climbing and falls per loaded minute dropping, without a KL blow-up.
+
+**Balance walker, final sweeps (12 000 it, 3 seeds; 2026-12-10 ~02:15).** Compared with s2w (seeds 0–2, delay-0 files
+only). Fixed 0.3 m/s command; "v" = mean along-command speed of the episodes that stayed upright.
+
+| sweep | 0 N up / v | 20 N up / v | 30 N up / v | 30 N by class (down / diag / horiz / up) | 45 N up |
+|---|---|---|---|---|---|
+| s2w, forward walk | 100 % / 0.26 | 98 % / 0.14 | 64 % / 0.13 | 100 / 59 / 19 / 75 % | 16 % |
+| balance, forward walk | 100 % / 0.17 | 99 % / 0.19 | 78 % / 0.20 | 96 / 74 / 43 / 96 % | 21 % |
+| s2w, 8 walking headings | 100 % / 0.24 | 94 % / 0.17 | 49 % / 0.15 | 100 / 53 / 29 / 75 % | – |
+| balance, 8 walking headings | 100 % / 0.15 | 94 % / 0.14 | 63 % / 0.14 | 100 / 63 / 53 / 100 % | 14 % |
+
+- At 30 N the balance walker stays up more often (+14 points forward, +14 points all headings), mostly from
+  horizontal (19 → 43 %, 29 → 53 %) and upward forces. Its speed under load holds (0.19–0.20 at 20–30 N vs 0.13–0.14).
+- Hand error is unchanged (0.9 cm at 0 N, ~2.1–2.3 cm at 30 N).
+- **Regression: unloaded it walks slower (0.17 vs 0.26 m/s forward, 0.15 vs 0.24 across headings).** The "held"
+  medians in `wrench_report.py` drop to 0 N because "held" needs ≥ 0.2 m/s. The control arm will show whether this
+  comes from the balance terms or from the new curriculum and carried-mass episodes.
+- Per-direction limits are unchanged within one sweep step: down 45 N, up 30 N, forward/backward 20 N, sideways
+  10–20 N walking; standing sideways still 10 N against a 45 N static limit.
+
+**Control arm and learning-rate tests (2026-12-10).** Same tables (upright % / along-command speed; 30 N by class
+down / diag / horiz / up):
+
+| walker | fwd 0 N | fwd 30 N | 8 headings 30 N | 8 headings 30 N by class | stand 30 N |
+|---|---|---|---|---|---|
+| s2w | 100 % / 0.26 | 64 % | 49 % | 100 / 53 / 29 / 75 | 44 % |
+| control (new curriculum + mass, no balance terms) | 100 % / 0.28 | 68 % | 54 % | 100 / 54 / 45 / 92 | 59 % |
+| balance | 100 % / 0.17 | 78 % | 63 % | 100 / 63 / 53 / 100 | 60 % |
+| balance seeds 0, 2 (parents of the LR tests) | 100 % / 0.17 | 81 % | 64 % | 100 / 63 / 56 / 100 | – |
+| + 3000 it, desired KL 0.03 (lrk) | 100 % / 0.26 | 74 % | 61 % | 100 / 63 / 49 / 100 | – |
+| + 3000 it, fixed LR 1e-4, std floor 0.15 (lrf) | 100 % / 0.24 | 77 % | 60 % | 100 / 62 / 48 / 100 | – |
+
+- The new curriculum + carried mass gives about +5 points at 30 N, the balance terms about +10 more.
+- The unloaded slowdown is in the balance arm only and seed-dependent: unloaded forward speed 0.24 / 0.15 / 0.10 m/s
+  (balance seeds 0–2) vs 0.34 / 0.22 / 0.28 (control). Suspect: the capture-point reward measures single support
+  against the stance foot alone, so it also charges an ordinary step.
+- **The learning rate is not the bottleneck.** Neither variant raised the force levels (lrf seed 0 gained one step in
+  3 bands, the rest none) or the 30 N upright rate; with KL 0.03 the training falls per loaded minute rose
+  (0.47 → 0.61–0.90).
+
+### 8.8 Bottleneck tests (2026-12-10)
+
+**Fall budget in the training distribution** (`eval/fall_budget.py`, final levels fixed, 2048 envs × 60 s; each
+fall charged to the conditions 0.5 s before it). Control seed 0 (others queued):
+
+- Moments when a hand force exceeds the **walking (one-foot) static limit** are 12 % of the time but **47 % of the
+  falls** (1.1 falls/min at 1–1.5× the limit, 2.9 above 1.5×). Without them the rate is 0.26 falls per env-minute,
+  below the 0.4 advance threshold. The sampler scales by the standing limit, so sideways forces at ρ = 0.4 reach 1.8×
+  the walking limit.
+- Low friction (μ < 0.45): 17 % of the time, 39 % of the falls (0.97/min; 9/min above 1.5× the limit).
+- 71 % of the falls come within 1 s of a base-speed jump > 0.25 m/s (counted as a push; some may be the start of the
+  fall itself — the no-push run will separate these).
+- Command speed matters less (> 0.7 m/s: 27 % of the time, 37 % of the falls); no load: 0.08 falls/min.
+- Conclusion: the curriculum statistic is dominated by moments that cannot be held, so the levels cannot advance
+  whatever the policy learns.
+
+**Short training tests** (from balance seed 0, 3000 it, KL 0.03; matched control lrk-bal-seed0), forward / 8
+headings at 30 N: relative-hand constraint with loose absolute targets (rx) 75 % / 62 % vs 74 % / 59 %, palm error
+2.9 vs 2.8 cm; posture tolerances ×3 (px) 74 % / 64 %. Neither moved the force levels. Within 3000 it, relaxing the
+absolute hand targets does not buy force capacity; px's +5 points across headings is about 2 standard errors.
+
+**All fall budgets** (falls per env-minute; "feasible" = without moments above the walking static limit):
+
+| walker | falls/min | share above the walking limit | feasible only | no load |
+|---|---|---|---|---|
+| balance seed 0 / seed 2 | 0.43 / 0.52 | 39 / 29 % | 0.30 / 0.42 | 0.11 / 0.18 |
+| balance seed 0, pushes off | 0.28 | 46 % | 0.17 | 0.05 |
+| control seed 0 / seed 1 | 0.43 / 0.38 | 47 / 43 % | 0.26 / 0.25 | 0.08 / 0.07 |
+| + KL 0.03 / relative hands / posture ×3 (seed 0) | 0.62 / 0.54 / 0.57 | 39 / 38 / 38 % | 0.44 / 0.38 / 0.40 | 0.18 / 0.15 / 0.19 |
+
+Pushes cause about a third of the falls (0.43 → 0.28 with pushes off); the "push in the last 1 s" flag is not clean
+(it still marks 46 % of falls with pushes off: the fall itself makes the speed jump). Without pushes and without
+moments above the walking limit the balance walker falls 0.17 times per minute, well under the 0.4 advance threshold.
+
+### 8.7 Full-sphere force-capacity maps (`eval/sphere_sweep.py`, `analysis/sphere_report.py`)
+Ramp to failure: 184 force directions (15° grid) × 9 walking conditions (stand, 8 headings at 0.3 m/s) × 2 trials per
+seed; force on both palms ramps at 2 N/s per hand from t = 3 s. A ramp measures the force at which it fails within a
+few seconds, not a sustained hold (the 9 s hold sweeps are stricter), so use it to compare directions and walkers.
+Report: `analysis/results/sphere/sphere_report.md`; maps: `docs/figures/sphere/`.
+
+| walker | fall (median, N/hand) | palm err > 2 cm | separation > 1 cm | left−right > 2 cm | speed halves | directions < 30 N |
+|---|---|---|---|---|---|---|
+| s2w | 39 | 24 | 25 | 23 | 23 | 13 % |
+| control | 40 | 22 | 21 | 19 | 23 | 10 % |
+| balance | 42 | 20 | 23 | 18 | 15 | 7 % |
+| + KL 0.03 / fixed LR (seeds 0, 2) | 43 / 43 | 16 / 20 | 17 / 19 | 11 / 20 | 13 / 13 | 7 / 7 % |
+| + relative hands (seed 0) | 43 | 11 | 21 | 27 | 16 | 13 % |
+| + posture ×3 (seed 0) | 43 | 20 | 19 | 17 | 19 | 9 % |
+
+- **Walking direction does not matter**: of the variance of the balance walker's fall capacity over (force direction ×
+  walking direction), force direction explains 78 %, walking direction 1 %, and the force direction relative to the
+  walking direction almost none of the rest.
+- **Where it is weak: two continuous regions**, sideways forces from horizontal to ~20° up (azimuth ≈ 90° and ≈ 270°),
+  each 2–8 % of the sphere, plus a few sharp isolated dips at backward-downward diagonals (az 135–235°, el −15…−30°).
+  Moran's I 0.53–0.65 (a smooth field); neighbour contrast 4–11× the replicate noise (the dips are real).
+- The balance walker loses walking speed early: along-command speed halves at 15 N (s2w, control 23 N).
+- Hand constraint: ~60 % of the palm error is both hands moving together; the distance between the palms stays within
+  1 cm to ~21–25 N. **The relative-hands test learned its target in 3000 it**: left−right error passes 2 cm at 27 N
+  instead of 20 N (2.1 vs 2.8 cm at 30 N) while the absolute palm error, now loosely rewarded, passes 2 cm at 11 N.
+  Its fall capacity is unchanged.
+
+### 11. Plan: randomized mechanical loads (C) and the object-trained comparison (D) (2026-12-10)
+Research question: can a walker trained only on randomized mechanical behaviour at its palms handle unfamiliar
+physical systems, without object-specific training? Comparison table (equal budgets: 3000 it from the same parents,
+seeds 0 and 2):
+
+| walker | trained on | stage |
+|---|---|---|
+| A | prescribed force fields (+ orientation, stance, rate-limited loads) | B4 = `s2w2o` |
+| B | A + carried masses | (A already includes 20 % carried-mass episodes) |
+| C | A + randomized mechanical loads at the palms (`mdp/mech_load.py`) | `s2w2m` |
+| D | A + real simulated objects (comparison baseline only, never the proposed method) | `s2w2d` (to build) |
+| E | C + interaction-history encoder (only if the tests show history matters) | later |
+
+**D, designed to be a fair comparison to C:**
+- **Base and budget:** the same base (B4), budget, seeds, observations and feedforward as C. The force input is the
+  measured grasp force with the squeeze between the hands removed and a 0.05 s low-pass (the §9 trolley tests showed
+  the unfiltered feedback runs away).
+- **Training objects = the physical counterparts of C's mechanisms:**
+
+  | C mechanism | D object |
+  |---|---|
+  | box | rigid box held by both hands |
+  | cart | cart on rolling casters, handle gripped |
+  | pendulum | bucket on a two-hinge pendulum under a bar |
+  | anchor | drawer or door: a block on a slide joint with a spring |
+
+  Parameters (mass, friction, stiffness, length) are drawn from the same ranges as C. As in C, 30 % of load cycles
+  stay prescribed forces.
+- **Mechanics in training:**
+  - every env contains all four objects; per load cycle one is active: placed on the hands at cycle start with its
+    grasps on, while the others stay parked away with grasps off;
+  - weight fades in by gravity compensation at the cycle's rate (N/s); release at cycle end;
+  - object parameters are drawn at episode reset (one constant recompute per reset batch), the object choice per cycle.
+- **Evaluation:**
+  - in-distribution for D: box, trolley, bucket;
+  - held out for both C and D: water box, tray, sled, wheelbarrow, stretcher, pole, sidecart, swivel trolley;
+  - also report simulation throughput (steps/s) and wall time, since sample efficiency and cost are part of the
+    comparison.
+- **Build order:**
+  1. move the object builders from `eval/tasks_sim.py` into a shared `src/humanoid_carry_mjlab/objects.py`;
+  2. the training-env option `CARRY_TRAIN_OBJECTS=1`;
+  3. a 40-iteration test plus a throughput check;
+  4. the full runs.
+
+  Starts after the object-test physics validation (D reuses that physics) and after the B0–B4 results fix the base
+  (default B4).
+
+### 12. Overnight queue (2026-12-11): 2 x 2, actuator limits, history, sensing; four evaluations
+All runs start from the balance walker (`wr3-bal-seed{0,2}`, model_11999), 3000 iterations, seeds 0 and 2;
+checkpoints every 500 iterations.
+
+| run | stage | contents |
+|---|---|---|
+| B4 | `s2w2o` | rate-limited loads, stance, orientation, palm torques (done) |
+| B5 | `s2w2v` | B4 + velocity trackers weight 2.0, std 0.25 (done) |
+| C | `s2w2m` | B4 + mechanical loads (`mdp/mech_load.py`) |
+| C1 | `s2w2mv` | B5 + mechanical loads (completes the 2 x 2 with B4, B5, C) |
+| T0 | `s2w2vt` | B5 + enforced motor limits (`CARRY_MOTOR_LIMIT=1`) |
+| T1 | `s2w2mvt` | C1 + enforced motor limits |
+| H0 | `s2w2mvth` | T1 + interaction history (`mdp/interaction_history.py`) |
+| N0 | `s2w2mvtn0` | T1, actor's palm force / torque noisy (3 N), biased (5 N / episode), delayed 0-80 ms |
+| N1 | `s2w2mvtn1` | T1, no palm force / torque in the actor and no load feedforward (gravity compensation only) |
+
+**Enforced motor limits.**
+- *Before:* the gravity compensation and load feedforward were written as an external joint torque on top of the
+  PD actuator, whose own output is clamped at the rating. The sum could exceed what the motor can produce: in the
+  §9 pole test, waist + arm peak torques reached a median 2.1x the rating.
+- *Now:* every substep, for each waist and arm motor, the PD torque predicted from the current state is summed with
+  the compensation and clamped at the rating, then converted back into a PD target so the motor itself delivers it.
+  The external joint torque on those joints is zero, so the simulator's actuator clamp bounds the total.
+- *Ratings:* the mjlab G1 limits (25 / 88 / 139 / 5 N m; waist pitch / roll and ankles 50) are Unitree's peak
+  torques. Continuous ratings are lower, so a walker inside the peak limits can still overheat motors on hardware.
+
+**Interaction history (H0).** Five past snapshots, 0.08-0.40 s back, appended as the last actor input:
+- joint positions and velocities, and previous actions;
+- palm forces and torques;
+- hand position and orientation errors;
+- base angular velocity, gravity direction and the velocity command.
+
+**Sensing (N0, N1).** Only the actor's copy of the load is degraded, including the force inside the balance
+features; the critic and rewards stay exact. N1 also turns off the load feedforward, so no privileged force reaches
+the robot by any route. One known leak remains: a carried mass's weight still enters the total mass used by the
+balance features.
+
+**Evaluations** (`eval/submit_overnight.sh`; one job per walker per evaluation, because of the 64-job submit limit;
+`eval/seq.sbatch` runs the commands in order):
+- **A, object matrix, development suite** (box, tray, pole, trolley, bucket, sled):
+  - 48 robots each = 4 load levels x 4 paths x 3 trials;
+  - four ways of handling the load: field (the object's static load prescribed, object parked away), known, measured,
+    blind;
+  - walkers: original, B4, B5, C, C1, T1.
+  - The held-out suite (water, wheelbarrow, stretcher, sidecart, swivel trolley, dropped cargo) is reserved for the
+    frozen final walker.
+- **B, velocity tracking** (`wrench_sweep.py`, one sweep per commanded speed):
+  - speeds 0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.7 and 1.0 m/s, in 8 headings;
+  - 0-30 N in six directions (down, up and four horizontal);
+  - walkers: original, B4, B5, C1, T0, T1.
+- **C, feedforward ablation** (`tasks_sim.py`):
+  - modes ff0 (gravity only), ff1 (+ known static load), ff2 / ff3 / ff4 (+ 25 / 50 / 100 % of the measured dynamic
+    remainder), ff5 (+ filtered and capped at 20 N);
+  - the observation is the same in all six, set via a separate `ff_override` used only by the feedforward;
+  - tasks: pole, trolley, bucket, sled, tray; walkers: original and B4.
+- **D, changing loads while walking** (`eval/change_sweep.py`):
+  - 12 scenarios, each with a step change at t = 8 s, walking forward or left, 4 trials;
+  - recovery time = palm error back within max(2.5 cm, 1.5x pre-change) and speed along the command at least 70 %
+    of pre-change, both held for 1 s;
+  - falls after the change and unrecovered episodes are counted separately;
+  - walkers: all.
+- **Harness changes for these:**
+  - light trolley levels raised to 20 kg (GPU-only blow-up at 10 kg);
+  - drop check skipped in field mode;
+  - palm-orientation error, peak total torque / rating, time over rating and peak joint speed / limit logged per run;
+  - numerical blow-ups (`nan`) reported separately from falls.
+
+**Results (2026-12-11 morning; seed 0; full tables in `analysis/results/overnight/report.md` from
+`analysis/overnight_report.py`):**
+
+1. **B5 (velocity emphasis) is the best walker.** Its speed is 77-86 % of the command from 0.3 to 1.0 m/s
+   (B4: 53-56 %) and holds under 30 N. Mean object success in known mode is 39 % (B4 22 %): bucket 98 %, sled 96 %,
+   pole field 100 %. It recovers best from changing loads (72 %, mostly in under 1 s).
+2. **Mechanical-load training (C, C1, as built) made everything worse** after 3000 iterations:
+   - training episodes were 550-610 steps (B4 / B5: 920-940);
+   - the per-band curriculum collapsed to its floor (down 0.05, sideways and up 0.10);
+   - the mechanisms produced forces far above the curriculum budget (force cap 250 N, 3000 N/m couplings,
+     cart inertia).
+
+   Needs redesign (forces bounded by the band budget) before it can be judged.
+3. **The real-object gap on the pole is the arm feedforward, not the walker.** With the same observation, the
+   feedforward ablation gives:
+
+   | arm compensation | pole success |
+   |---|---|
+   | static load only (ff1) | 94 % |
+   | static load + 25-50 % of the measured dynamic part (ff2, ff3) | 88-97 % |
+   | static load + all of it (ff4) | 0 % (median peak torque 5x the rating) |
+   | gravity only (ff0) | 22 % |
+
+   "known" mode (static + 0.5 s low-passed full dynamic part) gave 19 %. The bucket follows the same pattern (ff1
+   75 %, ff0 6 %). Full dynamic compensation of rigid coupled objects runs away; static compensation is what helps.
+4. **Motor limits.** T1 never exceeds a rating (0 % of time over; B4 / B5 21-22 %). T0 tracks velocity as well as B5
+   (0.82 m/s at 1.0 commanded) with slightly lower survival at 30 N and high speed.
+5. **Orientation is poorly tracked:** mean palm error in the tasks is 43-57 deg and the training orientation reward
+   stayed low. Palms-up box and tray fail with the real object (0 % everywhere) and succeed only as a prescribed force
+   (B5: 77 / 100 %).
+6. **History (H0) gave no gain on load changes** (47 % recovered vs T1 48 %). N0 and N1 finished training but were not
+   evaluated.
+7. **The trolley harness is unreliable:** 70-81 of 192 episodes per walker blew up numerically. No trolley
+   conclusions.
+8. **Changing loads.** Asymmetric transfer (at most 12 % recovered), moving centre of mass (only B5 100 %), turning
+   under load (at most 50 %) and obstructions (falls 38-88 %) are the weak scenarios for every walker.
+
+### 13. Frozen objective, fixed benchmarks, and the next round (2026-12-11)
+**Objective (frozen).** One G1 whole-body controller that keeps commanded hand poses (position + orientation) and
+omnidirectional walking under arbitrary, physically feasible, time-varying hand forces, and generalizes to objects it
+never saw in training.
+- *Commands:* walking velocity and turn rate, left / right hand position and orientation, and an interaction mode
+  where needed.
+- *Everything else is a candidate method:* rewards, compensation, wrench observations, mechanical randomization,
+  history, estimation.
+
+**Fixed benchmarks (unchanged from here on):**
+1. Omnidirectional force resistance: 184 directions x walking headings, speeds, magnitudes, symmetric and asymmetric
+   loads.
+2. Dynamic adaptation: `eval/change_sweep.py`.
+3. Object matrix: all 12 objects, both seeds, one universal compensation (`eval/submit_matrix.sh`; field / uni /
+   blind; uni = static load + 25 % of the measured dynamic part, the best general setting in §12 C).
+4. Deployment realism: oracle vs noisy vs no force, motor limits, latency, model mismatch.
+
+**Fixes:**
+- *Trolley:* while placed on the hands each step, the side-damper velocity was finite-differenced across the
+  placement jump (tens of m/s, so kN forces): 40 % of episodes blew up. Resistance forces are now off during
+  placement and the point velocities are clamped to 3 m/s.
+- *N1:* the feedforward-off setting is no longer overridden by the evaluation.
+
+**Orientation diagnosis (CPU inverse kinematics, left arm, hands 0.20-0.35 m forward and 0.05-0.35 m above the
+pelvis):**
+- every commanded grip is reachable: palms in, up and down with 0 deg error; "pushing" only fails at the extreme
+  corners;
+- the 43-57 deg task errors are a learning problem: the reward exp(-e^2 / 0.3^2) is effectively 0 beyond about
+  40 deg, so a policy far from the target gets no signal.
+
+**Runs** (warm-started from T0 = `t0-bal-seed*`, model_2999; 3000 iterations; seeds 0 and 2):
+
+| run | change from T0 |
+|---|---|
+| G0c | none (matched-budget reference) |
+| G2 | multi-scale orientation reward (fine std 0.25 rad x 2.0, coarse std 1.0 rad x 1.0) |
+| W1 | + net external wrench observation (`mdp/net_wrench.py`, 19 values, appended last) |
+| W2 | + changing-load curriculum (`CARRY_CHANGE=1`; walking commands every 2-5 s) |
+| W3 | W1 + W2 |
+| M1 | + mechanical loads capped at 1.5x the curriculum budget, 1000 N/m couplings, carts up to 30 kg |
+
+- *W1 input:* net force and net moment about the whole-body CoM, from the actor's sensed force; their change from a
+  0.2 s low-pass; foot contacts; feet relative to the CoM; capture-point margin.
+- *W2 load patterns per cycle* (after the 10 % "none" share): sustained 20, gradual change 15, sudden change 10,
+  left/right redistribution 15, direction rotation 10, oscillation 10, motion-dependent drag 10.
+
+The object matrix (benchmark 3) runs for all ten existing walkers (original, B4, B5, C, C1, T0, T1, H0, N0, N1) on
+both seeds.
+
+### 14. Phase: characterize, validate, compare (2026-12-11)
+Objective and benchmarks unchanged (§13). Checkpoints every 200 iterations from now on (`SAVE_INTERVAL`, default 200
+in `baselines/run_segment.py`), so preemption costs at most 200 iterations.
+
+**Runs:**
+- G0c, W1, W2, W3, M1 and G2 (§13) are finishing on both seeds.
+- New, all from T0 (seeds 0 and 2, 3000 iterations), clean force-information comparison with the network separated
+  from the compensation:
+
+  | run | stage | actor sees | arm compensation |
+  |---|---|---|---|
+  | N0t | `s2w2tn0` | force noisy 3 N, biased 5 N, delayed 0-80 ms | full |
+  | N1t | `s2w2tn1` | no force | none |
+  | N1at | `s2w2tn1a` | no force | kept |
+
+**Evaluations:**
+- **Object matrix (benchmark 3):**
+  - for T0, B5, G0c, W1, W2, W3, M1, G2, N0t, N1t and N1at, both seeds (`eval/submit_matrix.sh`, `DEP=` for walkers
+    still training);
+  - videos now show the controller, commanded vs achieved velocity, palm position and orientation error, and are
+    filed by walker and object.
+- **Walking capability** (`eval/capability_sweep.py`, screening):
+  - base set: speeds 0, 0.3, 0.5 and 1.0 m/s x 8 headings x 14 force directions x 10 / 20 / 30 N, load onset at 4
+    gait phases;
+  - extras set: asymmetric (70/30) and single-hand loads, and turning +-0.5 rad/s under 0 / 20 N;
+  - metrics: v_par, drift, yaw error, palm position and orientation error, foot slip, step width, step frequency,
+    motor saturation;
+  - success = upright AND speed within 10 % of the command (0.05 m/s at low speed) AND palms within 2 cm;
+  - walkers: T0, B5, G0c, W1, W2, W3, M1, G2.
+- **Palms-up carrying diagnosis** (`tasks_sim.py --palm-geom plate`, `--palm-override on`, `--grasp-mode connect`):
+  - box, water box, dropped ball, tray x {mitten, 9 x 7 cm palm plate} x {learned, ideal orientation} + gripped
+    upper bound;
+  - standing and walking 0.3 m/s; G2 and T0.
+- **Training-load statistics** (`eval/force_stats.py`): T0, W2, M1, C in their own load streams with their final
+  curriculum restored; force, force rate, net moment, falls, motor saturation.
+
+**Object validation without the walker** (`eval/object_validation.py`): kinematic hands; supported objects carried by
+a servo-driven carrier with real velocity (mocap bodies have none, so friction cannot carry an object on them);
+implicit-fast integrator as in the evaluations. CPU results (`analysis/results/objects/validation_cpu.json`):
+
+| check | simulated | expected |
+|---|---|---|
+| pole, force per hand | 19.62 N | 19.62 N |
+| pole, yaw torque | 0.975 N m | 0.994 N m |
+| bucket, period | 1.355 s, 80 % amplitude after 8 s (light damping) | 1.348 s |
+| trolley 40 kg, rolling resistance | 10.3 N | 10.1 N |
+| trolley 40 kg, at 0.5 m/s^2 | 30 N | 26.5 N (casters and handle mass not in the estimate) |
+| sidecart, rolling resistance | 19.1 N | 18.9 N |
+| wheelbarrow, handle load | 78.01 N | 78.01 N (lever rule) |
+| dropped ball, impact speed | 3.09 m/s, box stays on the supports | 2.97 m/s |
+
+Supported on two G1 mitten capsules (8 cm long), static drift is 0.4 cm, and the objects hold up to:
+
+| object | forward acceleration | pitch |
+|---|---|---|
+| box | 1.9 m/s^2 | 19.8 deg (tipping over the capsule ends; theory 18.4 deg) |
+| water box | 0.77 m/s^2 | 9 deg |
+| tray with ball | 0.37 m/s^2 | 5.4 deg |
+
+So the palms-up failures are not a simulation error: the walkers' 43-57 deg orientation errors are far outside these
+margins, and the mitten gives an 8 cm support base. The GPU (MuJoCo-Warp) comparison of the passive cases is
+queued.
+
+**Curriculum comparability (saved band levels, fraction of the static limit):**
+- T0: 0.30-0.60; W2: 0.25-0.50; M1: 0.20-0.50;
+- old C: 0.05-0.15.
+
+The budget-capped mechanical training keeps the curriculum near the prescribed-force levels; the uncapped one
+collapsed. Force distributions, force rates and moments are being measured.
+
+**Harness fixes this phase:**
+- stretcher in field mode follows the route (it waited for a partner pull that does not exist without the object);
+  stretcher field results before this fix are invalid;
+- task-specific force parsers accept ':' (job environments split on ',').
+
+**§14 results (2026-12-12).** Tables: `analysis/results/matrix/matrix.md`, `analysis/results/capability/capability.md`;
+figures: `docs/figures/capability/`.
+
+1. **Object matrix, uni (12 objects, 2 seeds; mean / per seed):**
+
+   | walker | mean | seed 0 / seed 2 |
+   |---|---|---|
+   | G0c | 38 | 40 / 35 |
+   | W1 | 36 | 39 / 34 |
+   | B5 | 35 | 34 / 37 |
+   | W3 | 35 | |
+   | T0 | 32 | |
+   | W2 | 32 | |
+   | G2 | 31 | |
+   | M1 | 26 | |
+   | N0t | 14 | |
+   | N1at | 10 | |
+   | N1t | 8 | |
+
+   - Field: G0c 81, W3 80, G2 78, T0 75.
+   - Every walker gets 0 % on the four palms-up objects and ~0 % on the stretcher with its real partner (field
+     66-84 % after the route fix). Outside those, the best walkers reach 55-60 %.
+   - Best per object: pole 98 (B5), bucket 95 (B5), swivel trolley 88 (W2), sled 83 (G0c), sidecart 72 (G0c),
+     trolley 60 (W2), wheelbarrow 27 (H0).
+   - Failure split for G0c: fell 37 %, dropped 12 %, stalled 13 %. No numerical blow-ups after the trolley fix.
+2. **Force information** (all from T0, compared with G0c):
+
+   | walker | real objects (uni) | prescribed force (field) |
+   |---|---|---|
+   | G0c (exact force + compensation) | 38 % | 81 % |
+   | N0t (noisy 3 N / biased 5 N / delayed 0-80 ms) | 14 % | 51 % |
+   | N1at (no force to the network, compensation kept) | 10 % | 45 % |
+   | N1t (no force anywhere) | 8 % | 28 % |
+
+   The network needs the force, the compensation alone adds little, and realistic sensor error more than halves
+   real-object success.
+3. **Force resistance (all-directions sweep, 0.3 m/s; upright at 30 N):** W1 71 %, W3 70 %, W2 67 %, G2 65 %,
+   G0c 64 %, B5 64 %, M1 44 %. The net-wrench observation adds ~6-7 points (both seeds); speed and hand error are
+   unchanged.
+4. **Changing loads** (recovered %, seeds 0 / 2): W2 77 (seed 2), W1 65 / 72, W3 55 / 75, G0c 40 / 72, T0 64,
+   M1 55. Seed spread is as large as the differences between walkers. Asymmetric transfer and moving CoM: 0 %
+   for every new walker; only B5 recovered the moving CoM.
+5. **Walking capability (screening, seed 0):**
+   - no load: 78-90 % of the commanded speed (G0c: 0.25 / 0.45 / 0.81 m/s at 0.3 / 0.5 / 1.0), lateral drift
+     0.02-0.05 m/s, yaw-rate error ~0.2 rad/s;
+   - survival at 20 N 92-100 %, at 30 N 41-73 %;
+   - strict success (speed within 10 % AND palms within 2 cm) is low: at 0.5 m/s, 12-62 % unloaded and <= 8 % at
+     20 N, limited by speed (78-90 % of the command) and by palm error (1.4-2.0 cm unloaded, 2.2-2.7 cm at 20 N,
+     3.0-3.5 cm at 30 N);
+   - palm orientation error (inward command) 12-25 deg unloaded, 17-37 deg at 30 N; W2 and M1 are the most
+     accurate (12-21 deg);
+   - asymmetric and single-hand loads: <= 19 % success, 72-97 % upright;
+   - turning +-0.5 rad/s: 88-100 % upright, yaw error ~0.2 (0 N) and ~0.4-0.7 rad/s (20 N);
+   - motors never at their limit (T0-based walkers).
+6. **Palms-up carrying (G2, T0, walking 0.3 m/s):**
+   - the support objects fall off at 2-3 s, during the load-up, whichever contact (mitten or palm plate);
+   - G2 does not turn its palms up (~100 deg error under the "up" command), so the orientation reward did not
+     achieve this grip;
+   - the box centred on the hands overlaps the torso (no torso / forearm contact in the scene), so it tips back
+     through the body;
+   - forcing the palms up with the wrist override makes the walker fall (100 %), so that diagnostic is
+     confounded;
+   - gripped (upper bound): 56-84 % success.
+
+   Standing runs are being redone (zero-speed episode-length bug).
+7. **Validation:** CPU and GPU agree on box, tray, bucket and pole (within 0.1 %). The water box (40 spheres) blows
+   up on the GPU even at rest; the matrix blow-up flag only watches the robot, so water results need re-checking.
+   Training loads: T0 / W2 / M1 have the same force magnitudes (p50 6.5-7.7 N, p90 15-16 N) and moments; M1's
+   force rate is 3-4x higher. The old C: p90 151 N, 617 N/s, 2.2 falls per minute, 12 % motor saturation.
+
+## 7. Code added
 - `analysis/g1_arm_model.py`, `analysis/arm_load_budget.py`, `analysis/arm_observer_check.py`, `analysis/h2_decompose.py`
 - `baselines/run_segment.py`, `baselines/train.sbatch`, `baselines/eval.sbatch`
 - `eval/baseline_eval.py` (Part C harness), `eval/curriculum_diag.py` (§1.1)
 - `baselines/submit_partc.py`, `baselines/submit_finetunes.sh`
 - `analysis/partc_aggregate.py`, `analysis/h45_compare.py`, `analysis/h9_plot.py`
+- `analysis/precheck_2x2.py`, `analysis/cmp_analyze.py` (§4); `analysis/ref_controller_tune.py`, `analysis/acc_table.py` (§5)
+- `eval/baseline_eval.py` groups `CMP`, `PRE`, `LAT`, `WHY`, `GAIN` (§4) and `ACC`, `BAL`, `ARMS` (§5): payload attach/release,
+  chain feedforward, damping, delay localization, fixed pelvis, reference upper-body controller, task success metric
 - `src/humanoid_carry_mjlab/mdp/oracle_force_observations.py` + `_add_oracle_force_observation` in `env_cfg_stage2.py`
   (gated by `CARRY_ORACLE_FORCE_OBS`, default off → no effect on any other run)
+- §8: `analysis/wholebody_force_limits.py` (+ `wholebody.sbatch`), `analysis/wholebody_report.py`,
+  `analysis/wrench_report.py`, `eval/wrench_sweep.py` (+ `wrench.sbatch`), `eval/debug_palm_nan.py`,
+  `src/humanoid_carry_mjlab/mdp/palm_wrench.py` + `_apply_palm_wrench` in `env_cfg_stage2.py` (gated by
+  `CARRY_PALM_WRENCH`, default off), stage `s2w` in `baselines/run_segment.py`, `baselines/submit_s2w.sh`

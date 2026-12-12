@@ -82,6 +82,21 @@ class Cond:
     ff_ramp_s: float = 0.0                           # ramp feedforward in over this time after attach (0 = step)
     obs_mask_ff: bool = False                        # policy sees joint_pos minus dq_ff (the sag it would have had)
     ff_gain: float = 1.0                             # fraction of the known-load feedforward applied
+    upper: str = "policy"                            # policy | ref : who sets waist+arm targets
+    ref_ki: float = 0.01                             # ref controller: integral Cartesian feedback gain per 20 ms step (>=0.03 rings with a payload; analysis/ref_controller_tune.py)
+    pin_base: bool = False                           # fixed pelvis: lifted 5 cm, teleported each step, gravity wrench of the
+                                                     # whole robot applied at the pelvis, legs held at default
+    ref_waist: str = "ref"                           # ref | policy : who owns the waist when upper == "ref"
+    ref_waist_pitch: float = -0.30                   # waist pitch the ref posture is solved at (the policy's habitual lean)
+    ref_blend_s: float = 2.0                         # blend from the policy's own targets to the ref targets over this time
+    hold_targets: tuple | None = None                # upper == "hold": constant waist+arm targets [waist3, L7, R7]
+    override_scope: str = "all"                      # all | arms | waist : which upper-body joints the ref/hold targets replace
+    ref_posture: str = "ik"                          # ik | hold : ref base posture = IK solution or hold_targets
+    ref_gc: bool = True                              # ref: gravity compensation (incl. payload) on/off
+    ref_comp: str = "setpoint"                       # setpoint: compensation as target offset tau/K, clamped to the joint range
+                                                     # torque: compensation as feedforward joint torque (qfrc_applied), no clamp
+    waist_payload_ff: bool = False                   # add the known payload's waist torque as feedforward (shared waist:
+                                                     # the walker keeps its waist setpoint)
     tags: dict = field(default_factory=dict)
 
 
@@ -175,6 +190,101 @@ def groups() -> dict[str, list[Cond]]:
                       load_onset_s=1e9, payload_kg=float(kg), attach_t=3.0, release_t=13.0, ff="chain" if gn > 0 else "off",
                       ff_gain=gn if gn > 0 else 1.0, tags={"ff_gain": gn, "kg": kg, "vx": vx})
                  for kg in (2, 3) for vx in (0.0, 0.3) for gn in (0.0, 0.25, 0.5, 0.75, 1.0)]
+    # ACC (milestone step 1): pelvis fixed, 3x3 target grid; current upper body (policy, + chain FF at 2 kg) vs the
+    # reference upper body (IK + gravity comp incl. payload + Cartesian integral feedback). 2 kg attached at 3 s,
+    # settled carry window 5-13 s; unloaded trials use the same window.
+    acc = []
+    for x in (0.20, 0.275, 0.35):
+        for z in (0.05, 0.20, 0.35):
+            tg = dict(hand_left=(x, 0.15, z), hand_right=(x, -0.15, z))
+            for up, kg in (("policy", 0), ("ref", 0), ("policy", 2), ("ref", 2)):
+                acc.append(Cond(f"{up}_m{kg}_x{x}_z{z}", duration_s=18.0, window_s=(5.0, 13.0), load_onset_s=1e9,
+                                pin_base=True, upper=up, ff=("chain" if (up == "policy" and kg) else "off"),
+                                payload_kg=float(kg), attach_t=3.0, release_t=13.0, **tg,
+                                tags={"upper": up, "kg": kg, "x": x, "z": z}))
+    g["ACC"] = acc
+    # BAL (milestone step 2): same upper body + target + payload under fixed pelvis / free standing / walking 0.3.
+    bal = []
+    tgc = dict(hand_left=(0.275, 0.15, 0.20), hand_right=(0.275, -0.15, 0.20))
+    for up in ("ref", "refarms", "policy"):
+        for kg in (0, 2):
+            for mode, vx, pin in (("fixed", 0.0, True), ("stand", 0.0, False), ("walk", 0.3, False)):
+                for dl in (0, 1):
+                    bal.append(Cond(f"{up}_m{kg}_{mode}_d{dl}", duration_s=18.0, window_s=(5.0, 13.0), load_onset_s=1e9,
+                                    twist=(vx, 0, 0), standing_flag=(vx == 0.0), pin_base=pin,
+                                    upper=("ref" if up.startswith("ref") else up), ref_waist=("policy" if up == "refarms" else "ref"),
+                                    ff=("chain" if (up == "policy" and kg) else "off"), ff_gain=(0.5 if up == "policy" else 1.0),
+                                    action_delay_steps=dl, payload_kg=float(kg), attach_t=3.0, release_t=13.0, **tgc,
+                                    tags={"upper": up, "kg": kg, "mode": mode, "delay_ms": 20 * dl}))
+    # the policy's own mean upper-body targets at the centre target, held constant (does the walker need its
+    # upper body actively in the balance loop?)
+    HOLD = tuple(json.load(open(_REPO / "eval_out/partc/policy_mean_targets_center.json"))) \
+        if (_REPO / "eval_out/partc/policy_mean_targets_center.json").exists() else None
+    for mode, vx in (("stand", 0.0), ("walk", 0.3)):
+        for sc in ("arms", "waist"):
+            bal.append(Cond(f"hold{sc}_m0_{mode}_d0", duration_s=18.0, window_s=(5.0, 13.0), load_onset_s=1e9,
+                            twist=(vx, 0, 0), standing_flag=(vx == 0.0), upper="hold", override_scope=sc,
+                            hold_targets=HOLD,
+                            attach_t=3.0, release_t=13.0, **tgc, tags={"upper": f"hold_{sc}", "kg": 0, "mode": mode, "delay_ms": 0}))
+        bal.append(Cond(f"hold_m0_{mode}_d0", duration_s=18.0, window_s=(5.0, 13.0), load_onset_s=1e9, twist=(vx, 0, 0),
+                        standing_flag=(vx == 0.0), upper="hold", hold_targets=tuple([0.00800000037997961, 0.008999999612569809, -0.33239999413490295, -0.23849999904632568, 0.211899995803833, -0.006800000090152025, 0.16140000522136688, -0.03869999945163727, -0.07429999858140945, -0.07450000196695328, -0.23849999904632568, -0.25679999589920044, -0.012799999676644802, 0.16140000522136688, 0.049400001764297485, -0.025299999862909317, 0.024800000712275505]), attach_t=3.0, release_t=13.0,
+                        **tgc, tags={"upper": "hold", "kg": 0, "mode": mode, "delay_ms": 0}))
+    g["BAL"] = bal
+    # ARMS: an external controller owns only the arms (the walker keeps its waist). What breaks balance: the IK posture,
+    # gravity compensation, or the palm feedback?
+    arms = []
+    for kg in (0, 2):
+        for mode, vx in (("stand", 0.0), ("walk", 0.3)):
+            for nm, kw in (("ref", dict(ref_posture="ik")),                                   # IK + gc + feedback
+                           ("ikonly", dict(ref_posture="ik", ref_gc=False, ref_ki=0.0)),       # IK posture only
+                           ("holdgc", dict(ref_posture="hold", ref_ki=0.0)),                   # policy posture + gc
+                           ("holdgcfb", dict(ref_posture="hold")),                             # policy posture + gc + feedback
+                           ("hold", dict(ref_posture="hold", ref_gc=False, ref_ki=0.0))):      # policy posture only
+                arms.append(Cond(f"{nm}_m{kg}_{mode}", duration_s=18.0, window_s=(5.0, 13.0), load_onset_s=1e9,
+                                 twist=(vx, 0, 0), standing_flag=(vx == 0.0), upper="ref", ref_waist="policy",
+                                 hold_targets=HOLD, payload_kg=float(kg), attach_t=3.0, release_t=13.0, **tgc,
+                                 tags={"arms": nm, "kg": kg, "mode": mode}, **kw))
+    g["ARMS"] = arms
+    # UNCAP: compensation as feedforward torque (no setpoint clamp) and a shared waist (walker keeps its waist setpoint,
+    # payload torque added on top).
+    unc = []
+    for x, z in ((0.275, 0.20), (0.35, 0.20), (0.275, 0.35), (0.35, 0.35)):
+        unc.append(Cond(f"refT_m2_fixed_x{x}_z{z}", duration_s=18.0, window_s=(5.0, 13.0), load_onset_s=1e9, pin_base=True,
+                        upper="ref", ref_comp="torque", payload_kg=2.0, attach_t=3.0, release_t=13.0,
+                        hand_left=(x, 0.15, z), hand_right=(x, -0.15, z), tags={"x": x, "z": z, "mode": "fixed"}))
+    for kg in (0, 2):
+        for mode, vx in (("stand", 0.0), ("walk", 0.3)):
+            base = dict(duration_s=18.0, window_s=(5.0, 13.0), load_onset_s=1e9, twist=(vx, 0, 0), standing_flag=(vx == 0.0),
+                        payload_kg=float(kg), attach_t=3.0, release_t=13.0, **tgc)
+            unc.append(Cond(f"refT_m{kg}_{mode}", upper="ref", ref_comp="torque", tags={"v": "refT", "kg": kg, "mode": mode}, **base))
+            unc.append(Cond(f"refarmsT_wff_m{kg}_{mode}", upper="ref", ref_waist="policy", ref_comp="torque", waist_payload_ff=True,
+                            tags={"v": "refarmsT+waistFF", "kg": kg, "mode": mode}, **base))
+            unc.append(Cond(f"policy_wff_m{kg}_{mode}", waist_payload_ff=True, tags={"v": "policy+waistFF", "kg": kg, "mode": mode}, **base))
+    g["UNCAP"] = unc
+    # VAL (checkpoint selection) and MILE (held-out test) for the milestone: 2 kg carry at 0.3 m/s, palms within 2 cm.
+    # Payload attached at 3 s, released at 13 s, settled window 5-13 s. No controller changes (ff off): the walker
+    # under test supplies everything it has (the uncapped walker includes its own gravity compensation).
+    T = dict(duration_s=18.0, window_s=(5.0, 13.0), load_onset_s=1e9, attach_t=3.0, release_t=13.0)
+    val_tg = dict(hand_left=(0.30, 0.15, 0.15), hand_right=(0.30, -0.15, 0.15))
+    g["VAL"] = [Cond("val_m1.5_walk_d0", twist=(0.3, 0, 0), standing_flag=False, payload_kg=1.5, **val_tg, **T, tags={"kg": 1.5, "mode": "walk", "delay_ms": 0}),
+                Cond("val_m1.5_walk_d1", twist=(0.3, 0, 0), standing_flag=False, payload_kg=1.5, action_delay_steps=1, **val_tg, **T,
+                     tags={"kg": 1.5, "mode": "walk", "delay_ms": 20}),
+                Cond("val_m3_stand_d0", payload_kg=3.0, **val_tg, **T, tags={"kg": 3, "mode": "stand", "delay_ms": 0})]
+    mile = []
+    for kg in (0, 1, 2, 3, 4):
+        for mode, vx in (("stand", 0.0), ("walk", 0.3)):
+            for dl in (0, 1):
+                mile.append(Cond(f"m{kg}_{mode}_d{dl}", twist=(vx, 0, 0), standing_flag=(vx == 0.0), payload_kg=float(kg),
+                                 action_delay_steps=dl, **tgc, **T, tags={"set": "load", "kg": kg, "mode": mode, "delay_ms": 20 * dl}))
+    for x in (0.20, 0.275, 0.35):
+        for z in (0.05, 0.20, 0.35):
+            mile.append(Cond(f"grid_x{x}_z{z}_m2_walk", twist=(0.3, 0, 0), standing_flag=False, payload_kg=2.0,
+                             hand_left=(x, 0.15, z), hand_right=(x, -0.15, z), **T, tags={"set": "grid", "x": x, "z": z}))
+    for j in (10, 20):
+        for dn, dv in (("back", (-1, 0, 0)), ("lat", (0, 1, 0))):
+            mile.append(Cond(f"push{j}_{dn}_m2_walk", twist=(0.3, 0, 0), standing_flag=False, payload_kg=2.0, torso_impulse_ns=j,
+                             torso_impulse_dir=dv, torso_impulse_t=8.0, **tgc, **T, tags={"set": "push", "impulse_ns": j, "dir": dn}))
+    g["MILE"] = mile
     # PRE: mid-episode mass attach vs the equivalent palm-site force step (pre-check 2); no controller change.
     g["PRE"] = [Cond("mass_attach_2kg", duration_s=18.0, window_s=(8.0, 13.0), load_onset_s=1e9, payload_kg=2.0,
                      attach_t=3.0, release_t=13.0, tags={"load": "mass"}),
@@ -187,7 +297,7 @@ def groups() -> dict[str, list[Cond]]:
 
 
 # ----------------------------------------------------------------------------- env / policy
-def build(ckpt: str, num_envs: int, seed: int):
+def build(ckpt: str, num_envs: int, seed: int, video: bool = False):
     import humanoid_carry_mjlab.registry  # noqa: F401
     import mjlab.tasks  # noqa: F401
     from mjlab.envs import ManagerBasedRlEnv
@@ -198,8 +308,11 @@ def build(ckpt: str, num_envs: int, seed: int):
     env_cfg = load_env_cfg(task, play=True)
     env_cfg.scene.num_envs = num_envs
     env_cfg.seed = seed
+    if video:
+        v = env_cfg.viewer
+        v.width, v.height, v.distance, v.elevation, v.azimuth, v.max_extra_envs = 640, 480, 2.4, -12.0, -40.0, 0
     agent_cfg = load_rl_cfg(task)
-    env = ManagerBasedRlEnv(cfg=env_cfg, device="cuda:0")
+    env = ManagerBasedRlEnv(cfg=env_cfg, device="cuda:0", render_mode="rgb_array" if video else None)
     venv = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
     runner = load_runner_cls(task)(venv, asdict(agent_cfg), device="cuda:0")
     return env, venv, runner
@@ -278,6 +391,16 @@ class Rig:
 
         def process_with_ff(actions, _orig=orig):
             _orig(actions)
+            pa = self.act._processed_actions
+            if getattr(self, "pin_legs", False):
+                pa[:, self.lower_cols] = self.act._offset[:, self.lower_cols] if torch.is_tensor(self.act._offset) and self.act._offset.dim() == 2 else self.act._offset
+            if getattr(self, "ref_targets", None) is not None:
+                a_ = getattr(self, "ref_alpha", 1.0)
+                sc = "arms" if getattr(self, "ref_arms_only", False) else getattr(self, "override_scope", "all")
+                sl = {"all": slice(0, 17), "arms": slice(3, 17), "waist": slice(0, 3)}[sc]
+                cols, src = self.ff_tidx[sl], self.ref_targets[:, sl]
+                pa[:, cols] = (1.0 - a_) * pa[:, cols] + a_ * src
+                return
             if self.dq_ff is not None:
                 pa = self.act._processed_actions
                 want = pa[:, self.ff_tidx] + self.dq_ff
@@ -312,6 +435,89 @@ class Rig:
         fid, _ = self.robot.find_bodies(("left_ankle_roll_link", "right_ankle_roll_link"), preserve_order=True)
         self.foot_ids = list(fid)
         self.obs_jp_cols = torch.tensor([off + self.joint_names.index(n_) for n_ in cols], device=dev, dtype=torch.long)
+
+    def setup_ref(self, c: Cond):
+        """Reference upper body: IK posture for the commanded palms (waist upright), gravity compensation of
+        the whole chain from the simulator's bias forces (an attached payload is part of the model, so this is
+        known-load compensation), integral Cartesian palm feedback through each arm's Jacobian."""
+        import sys as _s
+        _s.path.insert(0, str(_REPO / "analysis"))
+        from g1_arm_model import ARM_JOINTS as _AJ, arm_qadr, compile_g1, default_qpos, solve_arm_ik
+        from arm_load_budget import NOMINAL
+        if not hasattr(self, "_ik_model"):
+            self._ik_model = compile_g1(fixed_base=True, no_contacts=True)
+        m = self._ik_model
+        q = default_qpos(m)
+        q[m.jnt_qposadr[m.joint("waist_pitch_joint").id]] = c.ref_waist_pitch
+        errs = []
+        for side, tgt in (("left", c.hand_left), ("right", c.hand_right)):
+            q, e = solve_arm_ik(m, q, side, tgt, nominal=NOMINAL[side])
+            errs.append(e)
+        q_ik = [0.0, 0.0, c.ref_waist_pitch] + [float(q[a]) for side in ("left", "right") for a in arm_qadr(m, side)]
+        if c.ref_posture == "hold":
+            q_ik = list(c.hold_targets)
+        dev = self.env.device
+        self.ref_q_ik = torch.tensor(q_ik, device=dev)
+        self.ref_ik_err = errs
+        self.ref_off = torch.zeros(self.env.num_envs, 14, device=dev)
+        if not hasattr(self, "ref_dofs"):
+            L, R = self.ff_sides["left"], self.ff_sides["right"]
+            self.ref_dofs = torch.cat([L["jac"]._joint_dof_ids, R["jac"]._joint_dof_ids[3:]])
+            self.ref_K = torch.cat([L["K"], R["K"][3:]])
+            import mujoco as _mj
+            mjm = self.env.sim.mj_model
+            W3 = ("waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint")
+            names = list(W3) + [f"{s_}_{a_}_joint" for s_ in ("left", "right") for a_ in ARM]
+            aid = [_mj.mj_name2id(mjm, _mj.mjtObj.mjOBJ_ACTUATOR, f"robot/{n}") for n in names]
+            aid = [a if a >= 0 else _mj.mj_name2id(mjm, _mj.mjtObj.mjOBJ_ACTUATOR, n) for a, n in zip(aid, names)]
+            self.ref_lim = torch.tensor([mjm.actuator_forcerange[a, 1] for a in aid], device=dev, dtype=torch.float32)
+
+    def compute_ref(self, c: Cond):
+        from mjlab.utils.lab_api.math import quat_apply
+        d = self.robot.data
+        tau_g = self.env.sim.data.qfrc_bias[:, self.ref_dofs]                   # (N, 17) incl. payload
+        dq_g = tau_g / self.ref_K if (c.ref_gc and c.ref_comp == "setpoint") else torch.zeros_like(tau_g)
+        if c.ref_gc and c.ref_comp == "torque":
+            tff = torch.clamp(tau_g, -self.ref_lim, self.ref_lim)
+            if c.ref_waist == "policy":
+                tff[:, :3] = 0.0                                                     # walker owns the waist
+            self.ff_torque = tff
+        pp, pq = d.root_link_pos_w, d.root_link_quat_w
+        for i, (side, tgt) in enumerate((("left", c.hand_left), ("right", c.hand_right))):
+            sd = self.ff_sides[side]
+            x = d.site_pos_w[:, sd["site"], :]
+            xc = pp + quat_apply(pq, torch.tensor(tgt, device=pp.device).expand_as(pp))
+            e = xc - x
+            J = sd["jac"].compute_jacp(sd["body"], x)[:, :, 3:]                    # arm columns (N, 3, 7)
+            JJt = J @ J.transpose(1, 2) + 1e-3 * torch.eye(3, device=J.device)
+            dq = (J.transpose(1, 2) @ torch.linalg.solve(JJt, e.unsqueeze(-1))).squeeze(-1)
+            self.ref_off[:, 7 * i:7 * i + 7] = torch.clamp(self.ref_off[:, 7 * i:7 * i + 7] + c.ref_ki * dq, -0.6, 0.6)
+        tgt_all = self.ref_q_ik.unsqueeze(0) + dq_g
+        tgt_all[:, 3:] += self.ref_off
+        self.ref_targets = torch.maximum(torch.minimum(tgt_all, self.ff_hi), self.ff_lo)
+
+    def apply_ff_torque(self, c: Cond, attached: bool):
+        """Write feedforward joint torque (ref torque-mode compensation and/or shared-waist payload torque)."""
+        if not hasattr(self, "ref_dofs"):
+            self.setup_ref(c)
+        tff = getattr(self, "ff_torque", None)
+        tff = torch.zeros(self.env.num_envs, 17, device=self.env.device) if tff is None else tff.clone() * getattr(self, "ref_alpha", 1.0)
+        if c.waist_payload_ff and attached and c.payload_kg > 0:
+            F = torch.tensor([0.0, 0.0, -(c.payload_kg / 2) * G], device=self.env.device)
+            d = self.robot.data
+            for side in ("left", "right"):
+                sd = self.ff_sides[side]
+                J = sd["jac"].compute_jacp(sd["body"], d.site_pos_w[:, sd["site"], :])
+                tff[:, :3] += -torch.einsum("nkj,k->nj", J, F)[:, :3]
+            tff[:, :3] = torch.clamp(tff[:, :3], -self.ref_lim[:3], self.ref_lim[:3])
+        qa = self.env.sim.data.qfrc_applied
+        qa[:, self.ref_dofs] = tff
+        self.ff_torque = None
+
+    def clear_ff_torque(self):
+        if hasattr(self, "ref_dofs"):
+            self.env.sim.data.qfrc_applied[:, self.ref_dofs] = 0.0
+        self.ff_torque = None
 
     def set_kd(self, mode: str):
         if mode == self.kd_mode:
@@ -437,23 +643,105 @@ class Rig:
         return f.measured_force_w.clone()  # (N, 2, 3) world
 
 
+class VideoRecorderMulti:
+    """Streams one mp4 per selected env (25 fps), with palm-target / payload markers and a HUD."""
+
+    def __init__(self, env, rig, c: Cond, env_ids, out_dir: Path, tag: str):
+        import imageio
+        self.env, self.rig, self.c, self.ids, self.dir, self.tag = env, rig, c, list(env_ids), Path(out_dir), tag
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.paths = {i: self.dir / f"{tag}_{c.name}_env{i}.mp4" for i in self.ids}
+        self.w = {i: imageio.get_writer(str(p), fps=25, codec="libx264", quality=7, macro_block_size=8) for i, p in self.paths.items()}
+        self.fell = {i: None for i in self.ids}
+
+    def frame(self, k: int, t: float, alive, payload_kg: float):
+        import mujoco
+        from PIL import Image, ImageDraw
+        from mjlab.utils.lab_api.math import quat_apply
+        if k % 2:
+            return
+        r = self.env._offline_renderer
+        d = self.rig.robot.data
+        hb = self.rig.hand_pos_b()
+        cmd = torch.tensor([self.c.hand_left, self.c.hand_right], device=hb.device)
+        err = torch.linalg.norm(hb - cmd, dim=-1)
+        for i in self.ids:
+            if not bool(alive[i]) and self.fell[i] is None:
+                self.fell[i] = t
+            r._cfg.env_idx = i
+            r.update(self.env.sim.data, debug_vis_callback=None)
+            sc = r.renderer.scene
+
+            def ball(pos, rad, rgba):
+                if sc.ngeom >= sc.maxgeom:
+                    return
+                mujoco.mjv_initGeom(sc.geoms[sc.ngeom], mujoco.mjtGeom.mjGEOM_SPHERE, np.array([rad, 0, 0]),
+                                    np.asarray(pos, float), np.eye(3).flatten(), np.asarray(rgba, np.float32))
+                sc.ngeom += 1
+            pp, pq = d.root_link_pos_w[i], d.root_link_quat_w[i]
+            for h, tg in enumerate((self.c.hand_left, self.c.hand_right)):
+                tw = (pp + quat_apply(pq.unsqueeze(0), torch.tensor([tg], device=pp.device, dtype=pp.dtype))[0]).cpu().numpy()
+                ball(tw, 0.02, (0.1, 0.9, 0.2, 0.9))
+                sw = d.site_pos_w[i, self.rig.site_ids[h]].cpu().numpy()
+                if payload_kg > 0:
+                    ball(sw, 0.03 + 0.012 * payload_kg, (1.0, 0.55, 0.1, 0.85))
+                else:
+                    ball(sw, 0.015, (1.0, 0.2, 0.2, 0.9))
+            img = Image.fromarray(r.render())
+            dr = ImageDraw.Draw(img)
+            ph = "pre-pickup" if (self.c.attach_t is not None and t < self.c.attach_t) else (
+                "after release" if (self.c.release_t is not None and t >= self.c.release_t) else "carry")
+            v = float(d.root_link_lin_vel_b[i, 0])
+            lines = [f"{self.tag} | {self.c.name}",
+                     f"t={t:5.2f}s  {ph}  payload {payload_kg:.1f} kg  cmd vx {self.c.twist[0]:.2f}  delay {20 * self.c.action_delay_steps} ms",
+                     f"palm err L {100 * float(err[i, 0]):5.1f} cm  R {100 * float(err[i, 1]):5.1f} cm  vx {v:+.2f} m/s",
+                     "green = commanded palm, orange = palm + payload"]
+            if self.fell[i] is not None:
+                lines.append(f"FELL at t={self.fell[i]:.2f}s (env auto-reset)")
+            y = 6
+            for ln in lines:
+                dr.rectangle([4, y - 2, 8 + 6 * len(ln), y + 13], fill=(0, 0, 0))
+                dr.text((8, y), ln, fill=(255, 80, 80) if ln.startswith("FELL") else (255, 255, 255))
+                y += 17
+            self.w[i].append_data(np.asarray(img))
+
+    def close(self, per_env_outcome: dict):
+        for i, w in self.w.items():
+            w.close()
+            o = per_env_outcome.get(i, "unknown")
+            self.paths[i].rename(self.paths[i].with_name(self.paths[i].stem + f"_{o}.mp4"))
+
+
 # ----------------------------------------------------------------------------- run one condition
-def run_condition(env, venv, policy, rig: Rig, c: Cond, seed: int, n_raw: int = 3) -> tuple[dict, dict]:
+def run_condition(env, venv, policy, rig: Rig, c: Cond, seed: int, n_raw: int = 3, video=None) -> tuple[dict, dict]:
     # Everything (payload edit, reset, pinning, rollout) inside one inference_mode: env buffers
     # touched in inference mode cannot be modified in place outside it afterwards.
     with torch.inference_mode():
-        return _run_condition(env, venv, policy, rig, c, seed, n_raw)
+        return _run_condition(env, venv, policy, rig, c, seed, n_raw, video)
 
 
-def _run_condition(env, venv, policy, rig: Rig, c: Cond, seed: int, n_raw: int = 3) -> tuple[dict, dict]:
+def _run_condition(env, venv, policy, rig: Rig, c: Cond, seed: int, n_raw: int = 3, video=None) -> tuple[dict, dict]:
     torch.manual_seed(seed)
     np.random.seed(seed)
     if (c.payload_left_kg, c.payload_right_kg) != getattr(rig, "payload", (0.0, 0.0)):
         rig.set_payload(c.payload_left_kg, c.payload_right_kg)
     rig.set_kd(c.kd)
     rig.dq_ff = None
+    rig.ref_targets = None
+    if c.upper == "ref":
+        rig.setup_ref(c)
     venv.reset()
     rig.pin(c, 0.0)
+    pin_state = None
+    rig.pin_legs = c.pin_base
+    rig.ref_arms_only = (c.upper == "ref" and c.ref_waist == "policy")
+    rig.override_scope = c.override_scope
+    if c.pin_base:
+        rd = rig.robot.data
+        pos = rd.root_link_pos_w.clone(); pos[:, 2] += 0.05                     # feet off the ground
+        pin_state = torch.cat([pos, rd.root_link_quat_w, torch.zeros_like(pos), torch.zeros_like(pos)], dim=-1).clone()
+        pel, _ = rig.robot.find_bodies(("pelvis",), preserve_order=True)
+        pel_id = int(pel[0])
     obs = venv.get_observations()  # first action sees post-reset commands for one step only
     N = env.num_envs
     T = int(round(c.duration_s / STEP_DT))
@@ -483,6 +771,26 @@ def _run_condition(env, venv, policy, rig: Rig, c: Cond, seed: int, n_raw: int =
                     rig.dq_ff = rig.dq_ff * c.ff_gain
                 if rig.dq_ff is not None and c.ff_ramp_s > 0:
                     rig.dq_ff = rig.dq_ff * min(1.0, (t - c.attach_t) / c.ff_ramp_s)
+            if c.upper == "hold":
+                rig.ref_targets = torch.tensor(c.hold_targets, device=dev).expand(env.num_envs, 17)
+                rig.ref_alpha = min(1.0, t / c.ref_blend_s) if c.ref_blend_s > 0 else 1.0
+            if c.upper == "ref":
+                rig.compute_ref(c)
+                rig.ref_alpha = min(1.0, t / c.ref_blend_s) if c.ref_blend_s > 0 else 1.0
+            if (c.upper == "ref" and c.ref_comp == "torque") or c.waist_payload_ff:
+                rig.apply_ff_torque(c, attached)
+            if pin_state is not None:
+                rig.robot.write_root_state_to_sim(pin_state)
+                # cancel the whole robot's gravity wrench at the pelvis CoM so the base does not accelerate
+                # between teleports (otherwise the arms feel reduced gravity and gravity compensation overshoots)
+                dd = rig.robot.data
+                mass = env.sim.model.body_mass[:, rig.body_gids]
+                Mt = mass.sum(1, keepdim=True)
+                com = (dd.body_com_pose_w[..., :3] * mass[..., None]).sum(1) / Mt
+                Fw = torch.zeros(env.num_envs, 1, 3, device=dev); Fw[:, 0, 2] = Mt[:, 0] * G
+                r = com - dd.body_com_pose_w[:, pel_id, :3]
+                Tw = torch.cross(r, -Fw[:, 0], dim=-1).unsqueeze(1) * -1.0     # torque of the support force about pelvis CoM
+                rig.robot.write_external_wrench_to_sim(Fw, Tw, body_ids=[pel_id])
             if c.obs_mask_ff and rig.dq_ff is not None:
                 obs = obs.clone()
                 obs["actor"][:, rig.obs_jp_cols] -= rig.dq_ff
@@ -521,6 +829,8 @@ def _run_condition(env, venv, policy, rig: Rig, c: Cond, seed: int, n_raw: int =
             yw = keep["yaw"][-1]
             keep["com_x_rel"].append(((com[:, :2] - mid) * torch.stack([torch.cos(yw), torch.sin(yw)], -1)).sum(-1))
             keep["dq_ff_abs"].append(rig.dq_ff.abs().mean(0) if rig.dq_ff is not None else torch.zeros(17, device=dev))
+            if video is not None:
+                video.frame(k, t + STEP_DT, alive, c.payload_kg if attached else (c.payload_left_kg + c.payload_right_kg))
             keep["t"].append(t + STEP_DT)
             keep["alive"].append(alive.clone())
             keep["hand_b"].append(rig.hand_pos_b())
@@ -552,8 +862,20 @@ def _run_condition(env, venv, policy, rig: Rig, c: Cond, seed: int, n_raw: int =
     if attached:
         rig.set_payload(0.0, 0.0)
     rig.dq_ff = None
+    rig.ref_targets = None
+    rig.pin_legs = False
+    rig.clear_ff_torque()
+    if c.pin_base:
+        z = torch.zeros(env.num_envs, 1, 3, device=dev)
+        rig.robot.write_external_wrench_to_sim(z, z, body_ids=[pel_id])
     out = summarize(S, c, fell_t.cpu().numpy())
+    if c.upper == "ref":
+        out["ref_q_ik"] = rig.ref_q_ik.tolist()
+        out["ref_ik_err_m"] = rig.ref_ik_err
     out["ff_delivery_err_max"] = ff_err_max
+    out.update(summarize_task(S, c, fell_t.cpu().numpy()))
+    if video is not None:
+        video.close(_per_env_outcome(S, c, fell_t.cpu().numpy(), video.ids))
     if c.attach_t is not None:
         out.update(summarize_phases(S, c, fell_t.cpu().numpy()))
     return out, R
@@ -624,6 +946,63 @@ def summarize(S: dict, c: Cond, fell_t: np.ndarray) -> dict:
                              "q_waist": S["q_waist"][w][::5, :32], "tgt_waist": S["tgt_waist"][w][::5, :32],
                              "hand_b": S["hand_b"][w][::5, :32], "alive": alive[::5, :32]}
     out["hold_offset_arm_rad"] = (S["tgt_arm"][w] - S["q_arm"][w])[alive].mean(0).tolist() if alive.any() else None
+    return out
+
+
+def _per_env_outcome(S, c, fell_t, ids, tol_cm=2.0, frac_req=0.95):
+    t = S["t"]; w = (t >= c.window_s[0]) & (t < c.window_s[1])
+    cmd = np.array([c.hand_left, c.hand_right])
+    en = np.linalg.norm(S["hand_b"][w] - cmd[None, None], axis=-1).max(-1)
+    out = {}
+    for i in ids:
+        if not np.isnan(fell_t[i]):
+            out[i] = f"FELL{fell_t[i]:.1f}s"
+        else:
+            fr = float((en[:, i] <= tol_cm / 100).mean())
+            out[i] = ("SUCCESS" if fr >= frac_req else "MISS") + f"_{int(100 * fr)}pct-within2cm_mean{100 * en[:, i].mean():.0f}cm"
+    return out
+
+
+def summarize_task(S: dict, c: Cond, fell_t: np.ndarray, tol_cm: float = 2.0, frac_req: float = 0.95) -> dict:
+    """Task-level scoring over the settled window c.window_s. A trial succeeds only if the robot is upright for
+    the whole trial, its achieved speed is within tolerance (walking: within 20 % of the command; standing:
+    |v| < 0.06 m/s), and BOTH palms are simultaneously within tol_cm of their commands for >= frac_req of the
+    window. Success fraction is over all trials. Also: per-hand signed errors (pelvis frame), palm error by
+    gait phase."""
+    t = S["t"]; alive = S["alive"]; N = alive.shape[1]
+    w = (t >= c.window_s[0]) & (t < c.window_s[1])
+    cmd = np.array([c.hand_left, c.hand_right])
+    e = S["hand_b"][w] - cmd[None, None]                                   # (Tw, N, 2, 3) signed
+    en = np.linalg.norm(e, axis=-1)                                        # (Tw, N, 2)
+    upright = np.isnan(fell_t)
+    within = (en.max(-1) <= tol_cm / 100.0)                                # both palms at once
+    frac_within = within.mean(0)                                           # (N,)
+    xy = S["base_xy"]; t1 = np.searchsorted(t, 1.0)
+    yaw0 = S["yaw"][t1]; hd = np.stack([np.cos(yaw0), np.sin(yaw0)], -1)
+    v = ((xy[-1] - xy[t1]) * hd).sum(-1) / (t[-1] - t[t1])                 # (N,) per-trial speed (upright trials)
+    vx = c.twist[0]
+    speed_ok = (np.abs(v - vx) <= 0.2 * vx) if vx > 0 else (np.abs(v) < 0.06)
+    succ = upright & speed_ok & (frac_within >= frac_req)
+    out = {"success_rate": float(succ.mean()), "upright_rate": float(upright.mean()),
+           "speed_ok_rate_upright": float(speed_ok[upright].mean()) if upright.any() else float("nan"),
+           "within2cm_ge95_rate_upright": float((frac_within[upright] >= frac_req).mean()) if upright.any() else float("nan"),
+           "frac_time_within2cm_upright": float(frac_within[upright].mean()) if upright.any() else float("nan"),
+           "achieved_v_upright": float(v[upright].mean()) if upright.any() else float("nan")}
+    m = alive[w]
+    for i, h in enumerate(("L", "R")):
+        if m.any():
+            out[f"err_{h}_cm"] = float(100 * en[..., i][m].mean())
+            out[f"err_{h}_xyz_cm"] = (100 * e[:, :, i][m].mean(0)).round(2).tolist()
+    # gait phase (contact: [left, right]) -> worst-palm error
+    cont = S["contact"][w] > 0.5
+    ph = {"double": cont[..., 0] & cont[..., 1], "left_stance": cont[..., 0] & ~cont[..., 1],
+          "right_stance": ~cont[..., 0] & cont[..., 1], "flight": ~cont[..., 0] & ~cont[..., 1]}
+    for k, mk in ph.items():
+        mm = mk & m
+        out[f"phase_frac_{k}"] = float(mm.sum() / max(m.sum(), 1))
+        out[f"phase_err_{k}_cm"] = float(100 * en.max(-1)[mm].mean()) if mm.any() else float("nan")
+    out["pitch_hold_deg_mean"] = float(np.degrees(S["pitch"][w][m].mean())) if m.any() else float("nan")
+    out["pitch_hold_deg_std"] = float(np.degrees(S["pitch"][w][m].std())) if m.any() else float("nan")
     return out
 
 
@@ -766,11 +1145,15 @@ def main():
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--only", default="", help="comma list of condition names")
     ap.add_argument("--ckpt-list", default="", help="json file [[global_iter, path], ...] (H9): loop checkpoints")
+    ap.add_argument("--video-conds", default="", help="comma list of condition names to film")
+    ap.add_argument("--video-envs", default="0,1,2,3", help="env indices to film in those conditions")
+    ap.add_argument("--video-tag", default="", help="label for video files / HUD")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    env, venv, runner = build(a.ckpt, a.num_envs, a.seed)
+    vconds = [x for x in a.video_conds.split(",") if x]
+    env, venv, runner = build(a.ckpt, a.num_envs, a.seed, video=bool(vconds))
     rig = Rig(env)
     conds = [c for c in groups()[a.group] if not a.only or c.name in a.only.split(",")]
     ckpts = json.load(open(a.ckpt_list)) if a.ckpt_list else [[None, a.ckpt]]
@@ -779,7 +1162,11 @@ def main():
         policy = load_policy(runner, ck)
         for c in conds:
             tc = time.time()
-            summ, raw = run_condition(env, venv, policy, rig, c, a.seed)
+            vid = None
+            if c.name in vconds:
+                vid = VideoRecorderMulti(env, rig, c, [int(i) for i in a.video_envs.split(",")], out / "videos",
+                                         a.video_tag or Path(ck).parent.name)
+            summ, raw = run_condition(env, venv, policy, rig, c, a.seed, video=vid)
             dec = summ.pop("_decomp_inputs")
             sfx = "" if it is None else f"_it{it}"
             if it is None:

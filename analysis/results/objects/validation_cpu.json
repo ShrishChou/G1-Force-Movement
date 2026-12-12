@@ -1,0 +1,64 @@
+{
+ "box": {
+  "static_drift_cm": 0.40899204723565674,
+  "slip_or_tip_accel_ms2": 1.93375,
+  "slip_or_tip_tilt_deg": 19.775000000000006,
+  "expected": "static drift ~0; with friction 1.0 sliding needs ~45 deg / ~9.8 m/s^2, tipping can come earlier"
+ },
+ "tray": {
+  "static_drift_cm": 0.4277510120805794,
+  "slip_or_tip_accel_ms2": 0.375,
+  "slip_or_tip_tilt_deg": 5.4,
+  "expected": "static drift ~0; with friction 1.0 sliding needs ~45 deg / ~9.8 m/s^2, tipping can come earlier"
+ },
+ "water": {
+  "static_drift_cm": 0.43364191204136965,
+  "slip_or_tip_accel_ms2": 0.77,
+  "slip_or_tip_tilt_deg": 9.075000000000001,
+  "expected": "static drift ~0; with friction 1.0 sliding needs ~45 deg / ~9.8 m/s^2, tipping can come earlier"
+ },
+ "bucket": {
+  "period_s": 1.3554545454545452,
+  "period_theory_s": 1.3481051108126876,
+  "amplitude_ratio_after_8s": 0.8050072122038823
+ },
+ "pole": {
+  "static_force_L_N": [
+   -0.0,
+   -0.0,
+   -19.620000000000008
+  ],
+  "static_force_R_N": [
+   -0.0,
+   -0.0,
+   -19.620000000000008
+  ],
+  "expected_each_z_N": -19.62,
+  "yaw_torque_Nm_median": -0.974856817770954,
+  "expected_yaw_torque_Nm": 0.9942801544401543
+ },
+ "trolley_40kg": {
+  "steady_push_N": 10.257947227702436,
+  "expected_steady_N": 10.090285714285715,
+  "accel_push_N": 30.23187639988335,
+  "expected_accel_N": 26.485999999999994,
+  "note": "steady = rolling resistance (smoothed Coulomb at 0.3 m/s); accel = m a + resistance"
+ },
+ "sidecart_45kg_sideways": {
+  "steady_push_N": 19.08478676034963,
+  "expected_steady_N": 18.919285714285717,
+  "accel_push_N": 44.09400423933833,
+  "expected_accel_N": 34.13625,
+  "note": "steady = rolling resistance (smoothed Coulomb at 0.3 m/s); accel = m a + resistance"
+ },
+ "wheelbarrow": {
+  "hands_vertical_N": -78.01404517104461,
+  "expected_lever_rule_N": -78.01404517104451
+ },
+ "drop": {
+  "ball_impact_speed_ms": 3.090149999999997,
+  "expected_ms": 2.9713633234594523,
+  "box_still_on_hands": true,
+  "ball_settled_in_box": true
+ }
+}

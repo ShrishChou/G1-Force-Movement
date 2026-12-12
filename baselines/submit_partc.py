@@ -43,6 +43,8 @@ def main():
     ap.add_argument("--groups", default="H1,H2,H3,H6,H7,H8")
     ap.add_argument("--seeds", default="0,1,2")
     ap.add_argument("--h9", action="store_true")
+    ap.add_argument("--stride", type=int, default=500, help="with --h9: use checkpoints every N global iterations")
+    ap.add_argument("--extra", default="", help="extra args passed to baseline_eval.py (e.g. video flags)")
     ap.add_argument("--run-pattern", default="bl-s2-seed{seed}")
     ap.add_argument("--conds", default="", help="for --run-pattern with {cond}")
     ap.add_argument("--extra-env", default="", help="KEY=VAL,... exported to the eval job")
@@ -66,9 +68,10 @@ def main():
                 k, v = kv.split("=", 1); env[k] = v
             if a.h9:
                 lst = out / "ckpts.json"
-                json.dump([[g, p] for g, p in cks if g > 1], open(lst, "w"))
-                env.update(CKPT=cks[-1][1], GROUP="H9", OUT=str(out), EXTRA=f"--ckpt-list {lst}")
-                jobs.append((f"ev-{tag}-s{s}-H9", env, "02:00:00"))
+                json.dump([[g, p] for g, p in cks if g > 1 and ((g - 1) % a.stride == 0 or g == cks[-1][0])], open(lst, "w"))
+                grp = a.groups if a.groups and "," not in a.groups else "H9"
+                env.update(CKPT=cks[-1][1], GROUP=grp, OUT=str(out), EXTRA=f"--ckpt-list {lst} {a.extra}")
+                jobs.append((f"ev-{tag}-s{s}-{grp}", env, "03:00:00"))
                 continue
             ok = [(g, p) for g, p in cks if g <= a.iter + 1]
             g, p = ok[-1]
@@ -76,7 +79,7 @@ def main():
                 print(f"skip {run}: newest checkpoint covers {g} < {a.iter}"); continue
             (out / "CKPT.txt").write_text(f"{g} {p}\n")
             for grp in a.groups.split(","):
-                e = dict(env, CKPT=p, GROUP=grp, OUT=str(out), EXTRA="")
+                e = dict(env, CKPT=p, GROUP=grp, OUT=str(out), EXTRA=a.extra)
                 jobs.append((f"ev-{tag}-s{s}-{grp}", e, "01:00:00"))
             print(f"{run}: global it {g} -> {p}")
     for name, env, tl in jobs:

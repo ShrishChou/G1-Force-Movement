@@ -105,14 +105,16 @@ def humanoid_force_reactive_ppo_runner_cfg() -> ForceReactiveRunnerCfg:
         class_name=algorithm_class_name,
         num_learning_epochs=base.algorithm.num_learning_epochs,
         num_mini_batches=base.algorithm.num_mini_batches,
-        learning_rate=3e-4,
-        schedule="fixed",
+        learning_rate=float(os.environ.get("CARRY_LR", "3e-4")),
+        # CARRY_LR_SCHEDULE=adaptive (EXPERIMENT_LOG §8.3): the fixed-LR recipe lets the per-update KL creep up at
+        # std ~0.15 until the policy collapses (uncapped run: KL 0.1 -> 78 by 15k it; s2w seed 2 collapsed at 1k)
+        schedule=os.environ.get("CARRY_LR_SCHEDULE", "fixed"),
         gamma=base.algorithm.gamma,
         lam=base.algorithm.lam,
         # Zero entropy: under action clipping the entropy bonus free-lunches
         # std growth (~10× surrogate in v3). Clamp alone only caps the crash.
         entropy_coef=float(os.environ.get("CARRY_ENTROPY_COEF", "0.0")),
-        desired_kl=base.algorithm.desired_kl,
+        desired_kl=float(os.environ.get("CARRY_DESIRED_KL", str(base.algorithm.desired_kl))),
         max_grad_norm=1.0,  # confirmed set; blocks explosion through grads
         value_loss_coef=base.algorithm.value_loss_coef,
         use_clipped_value_loss=True,

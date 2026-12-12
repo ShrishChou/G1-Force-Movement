@@ -589,7 +589,198 @@ def unitree_g1_force_reactive_flat_env_cfg(play: bool = False) -> ManagerBasedRl
         _add_force_domain_randomization(cfg)
         _apply_hand_tracking_ablation(cfg)
     _add_oracle_force_observation(cfg)
+    _apply_uncapped(cfg, play)
+    _apply_palm_wrench(cfg, play)
+    _apply_hand_orient(cfg, play)
+    _apply_stance(cfg, play)
+    if os.environ.get("CARRY_NET_WRENCH", "0") == "1":              # W1 (EXPERIMENT_LOG §13): appended last
+        from humanoid_carry_mjlab.mdp import net_wrench
+        cfg.observations["actor"].terms["net_wrench"] = ObservationTermCfg(func=net_wrench.net_wrench_obs)
+    tr = os.environ.get("CARRY_TWIST_RESAMPLE", "")                    # W2: walking commands change more often
+    if tr and "twist" in cfg.commands:
+        cfg.commands["twist"].resampling_time_range = tuple(float(x) for x in tr.replace(":", ",").split(","))
+    if os.environ.get("CARRY_INTERACTION_HISTORY", "0") == "1":     # H0 (EXPERIMENT_LOG §12): appended last
+        from humanoid_carry_mjlab.mdp import interaction_history
+        cfg.observations["actor"].terms["interaction_history"] = ObservationTermCfg(
+            func=interaction_history.interaction_history)
     return cfg
+
+
+def _apply_stance(cfg: ManagerBasedRlEnvCfg, play: bool) -> None:
+    """EXPERIMENT_LOG §10 (mdp/stance.py): CARRY_START_STAND="lo,hi" starts every training episode standing for
+    U(lo, hi) s while the load comes on; CARRY_POSE_LOAD_AWARE=1 replaces the posture reward with one whose walking
+    threshold is 0.1 (not 0.5) and whose standing tolerance opens with the hand load (CARRY_POSE_LOAD_REF N)."""
+    from humanoid_carry_mjlab.mdp import stance
+    # velocity emphasis (EXPERIMENT_LOG §10, B5): training velocity error sat at 0.57-0.71 m/s; the trackers were weight
+    # 0.5 / 1.0 with std 0.5, so missing a 0.3 m/s command by half cost almost nothing next to the hand terms
+    vw, vs = os.environ.get("CARRY_VEL_WEIGHT", ""), os.environ.get("CARRY_VEL_STD", "")
+    for key in ("track_linear_velocity", "track_base_velocity_comp"):
+        if key in cfg.rewards:
+            if vw:
+                cfg.rewards[key].weight = float(vw)
+            if vs:
+                cfg.rewards[key].params = dict(cfg.rewards[key].params, std=float(vs))
+    from humanoid_carry_mjlab.mdp import stance
+    if os.environ.get("CARRY_POSE_LOAD_AWARE", "0") == "1" and "pose" in cfg.rewards:
+        r = cfg.rewards["pose"]
+        r.func = stance.posture_load_aware
+        r.params = dict(r.params, walking_threshold=0.1, load_ref=stance.LOAD_REF)
+        if "stand_still" in cfg.rewards:
+            ss = cfg.rewards["stand_still"]
+            ss.func = stance.stand_still_load_aware
+            ss.params = dict(ss.params, load_ref=stance.LOAD_REF)
+    if stance.START_STAND is not None and not play:
+        cfg.events["start_stand_reset"] = EventTermCfg(func=stance.stand_reset, mode="reset", params={})
+        cfg.events["start_stand_step"] = EventTermCfg(func=stance.stand_step, mode="interval",
+                                                      interval_range_s=(0.0, 0.0), is_global_time=True, params={})
+
+
+def _apply_hand_orient(cfg: ManagerBasedRlEnvCfg, play: bool) -> None:
+    """CARRY_HAND_ORIENT=1 (EXPERIMENT_LOG §10): a commanded palm orientation per hand (palm normal + finger axis,
+    heading frame) held under the palm wrench; actor + critic observe the target and the error, appended last.
+      CARRY_HAND_ORIENT_WEIGHT        orientation tracking reward weight (default 1.0, std 0.3 rad)
+      CARRY_HAND_ORIENT_STEADY_WEIGHT palm angular-velocity steadiness weight (default 0.3)
+      CARRY_HAND_ORIENT_PLAY_GRIP     fixed grip in play / eval (inward | up | down | forward; default inward)
+    Sampling options in mdp/hand_orient.py (CARRY_HAND_ORIENT_P, _CONE, _T)."""
+    if os.environ.get("CARRY_HAND_ORIENT", "0") != "1":
+        return
+    from humanoid_carry_mjlab.mdp import hand_orient
+    for g in ("actor", "critic"):
+        cfg.observations[g].terms["hand_orient_target"] = ObservationTermCfg(func=hand_orient.orient_target_obs)
+        cfg.observations[g].terms["hand_orient_error"] = ObservationTermCfg(func=hand_orient.orient_error_obs)
+    if play:
+        cfg.events["hand_orient_play"] = EventTermCfg(
+            func=hand_orient.orient_play, mode="reset",
+            params={"grip": os.environ.get("CARRY_HAND_ORIENT_PLAY_GRIP", "inward")})
+    else:
+        cfg.events["hand_orient_reset"] = EventTermCfg(func=hand_orient.orient_reset, mode="reset", params={})
+        cfg.events["hand_orient_resample"] = EventTermCfg(func=hand_orient.orient_interval, mode="interval",
+                                                          interval_range_s=hand_orient.T_RESAMPLE, params={})
+    if float(os.environ.get("CARRY_PALM_TORQUE_MAX", "0")) > 0:
+        from humanoid_carry_mjlab.mdp import palm_wrench
+        for g in ("actor", "critic"):
+            cfg.observations[g].terms["palm_torque_oracle"] = ObservationTermCfg(
+                func=palm_wrench.palm_torque_obs, scale=1.0 / 5.0, params={"actor": g == "actor"})
+    cfg.rewards["track_hand_orient"] = RewardTermCfg(
+        func=hand_orient.track_hand_orientation, weight=float(os.environ.get("CARRY_HAND_ORIENT_WEIGHT", "1.0")),
+        params={"std": 0.3, "finger_weight": 0.5})
+    cw = float(os.environ.get("CARRY_HAND_ORIENT_COARSE_WEIGHT", "0"))   # G2 (§13): the fine term (std 0.3 rad) is
+    if cw > 0:                                                            # ~0 beyond 40 deg, so add a coarse one
+        cfg.rewards["track_hand_orient_coarse"] = RewardTermCfg(
+            func=hand_orient.track_hand_orientation, weight=cw, params={"std": 1.0, "finger_weight": 0.5})
+    fs = os.environ.get("CARRY_HAND_ORIENT_STD", "")
+    if fs:
+        cfg.rewards["track_hand_orient"].params = dict(cfg.rewards["track_hand_orient"].params, std=float(fs))
+    cfg.rewards["palm_ang_steady"] = RewardTermCfg(
+        func=hand_orient.palm_angular_steady, weight=float(os.environ.get("CARRY_HAND_ORIENT_STEADY_WEIGHT", "0.3")),
+        params={"std": 1.0})
+
+
+def _apply_uncapped(cfg: ManagerBasedRlEnvCfg, play: bool) -> None:
+    """CARRY_UNCAPPED=1: gravity-compensated upper body, wrist range uncapped, physical palm payloads with a
+    carrying-performance curriculum, per-episode 0/20 ms action delay, a 2 cm-sensitive tracking reward, force
+    field and force command off (docs/EXPERIMENT_LOG.md §5–6). Off by default."""
+    if os.environ.get("CARRY_UNCAPPED", "0") != "1":
+        return
+    import dataclasses as _dc
+    from mjlab.managers.curriculum_manager import CurriculumTermCfg
+    from humanoid_carry_mjlab.mdp import uncapped
+    old = cfg.actions["joint_pos"]
+    kw = {f.name: getattr(old, f.name) for f in _dc.fields(old) if f.init}
+    scale = dict(kw["scale"]) if isinstance(kw["scale"], dict) else kw["scale"]
+    if isinstance(scale, dict):
+        arm_scale = scale.get(".*_shoulder_pitch_joint", 0.4386)
+        for k in list(scale):
+            if "wrist_pitch" in k or "wrist_yaw" in k:
+                scale[k] = arm_scale
+        kw["scale"] = scale
+    kw["delay_prob"] = 0.0 if play else float(os.environ.get("CARRY_DELAY_PROB", "0.5"))
+    cfg.actions["joint_pos"] = uncapped.UncappedJointPositionActionCfg(**kw)
+    # force field and force command off: the load is a physical payload now
+    hd = cfg.commands["hand_disturbance"]
+    hd.curriculum_gate_mode = "fixed"
+    hd.curriculum_start_scale = 0.0
+    cfg.commands["hand_wrench"].zero_force_prob = 1.0
+    for side, idx, site, wrist in (("left", 0, LEFT_HAND_SITE, LEFT_WRIST_BODY), ("right", 1, RIGHT_HAND_SITE, RIGHT_WRIST_BODY)):
+        cfg.rewards[f"track_{side}_hand_tight"] = RewardTermCfg(
+            func=carry_mdp.track_hand_position, weight=float(os.environ.get("CARRY_TIGHT_HAND_WEIGHT", "1.0")),
+            params={"command_name": "hand_pose", "site_name": site, "hand_index": idx, "std": 0.03,
+                    "wrist_body_name": wrist})
+    if not play:
+        cfg.events["palm_payload"] = EventTermCfg(func=uncapped.palm_payload, mode="reset", params={})
+        cfg.curriculum["payload"] = CurriculumTermCfg(
+            func=uncapped.payload_curriculum,
+            params={"max_kg": float(os.environ.get("CARRY_PAYLOAD_MAX_KG", "6.0")),
+                    "advance_hand_err_m": float(os.environ.get("CARRY_PAYLOAD_ADVANCE_HAND_M", "0.05"))})
+
+
+def _apply_palm_wrench(cfg: ManagerBasedRlEnvCfg, play: bool) -> None:
+    """CARRY_PALM_WRENCH=1 (on top of CARRY_UNCAPPED=1): a force at each palm in any direction with the exact
+    -J^T F feedforward on the waist + arms (mdp/palm_wrench.py, EXPERIMENT_LOG §8). Replaces the palm payload.
+      CARRY_PALM_WRENCH_OBS=1        actor + critic observe both hands' force (oracle), appended last
+      CARRY_PALM_WRENCH_FF=0         no -J^T F feedforward (gravity compensation only)
+      CARRY_PALM_WRENCH_FF_CLIP=1    clip the feedforward at the effort limits (default: unclipped)
+      CARRY_PALM_WRENCH_SCHEDULE=0   forces set externally (eval)
+      CARRY_PALM_WRENCH_TABLE=<npz>  direction -> static limit table for the magnitude curriculum
+      CARRY_PALM_STEADY_WEIGHT       palm-steadiness reward weight (default 0.5)"""
+    if os.environ.get("CARRY_PALM_WRENCH", "0") != "1":
+        return
+    assert os.environ.get("CARRY_UNCAPPED", "0") == "1", "CARRY_PALM_WRENCH needs CARRY_UNCAPPED=1"
+    import dataclasses as _dc
+    from mjlab.managers.curriculum_manager import CurriculumTermCfg
+    from humanoid_carry_mjlab.mdp import palm_wrench
+    old = cfg.actions["joint_pos"]
+    kw = {f.name: getattr(old, f.name) for f in _dc.fields(old) if f.init}
+    kw["wrench_ff"] = os.environ.get("CARRY_PALM_WRENCH_FF", "1") == "1"
+    kw["ff_clip"] = os.environ.get("CARRY_PALM_WRENCH_FF_CLIP", "0") == "1"
+    kw["schedule"] = os.environ.get("CARRY_PALM_WRENCH_SCHEDULE", "1") == "1"
+    kw["limit_table"] = os.environ.get("CARRY_PALM_WRENCH_TABLE", "")
+    cfg.actions["joint_pos"] = palm_wrench.PalmWrenchActionCfg(**kw)
+    cfg.events.pop("palm_payload", None)
+    cfg.curriculum.pop("payload", None)
+    if os.environ.get("CARRY_PALM_WRENCH_OBS", "0") == "1":
+        for g in ("actor", "critic"):
+            cfg.observations[g].terms["palm_force_oracle"] = ObservationTermCfg(
+                func=palm_wrench.palm_force_obs, scale=1.0 / 50.0, params={"actor": g == "actor"})
+    cfg.rewards["palm_steady"] = RewardTermCfg(
+        func=palm_wrench.palm_steady, weight=float(os.environ.get("CARRY_PALM_STEADY_WEIGHT", "0.5")),
+        params={"std": 0.10})
+    # second Stage-1 run (EXPERIMENT_LOG §8.6). CARRY_PALM_V2: per-direction curriculum with an along-command speed
+    # gate + carried-mass episodes. CARRY_PALM_BALANCE: extended-ZMP observation, privileged balance critic inputs,
+    # force-aware capture-point reward, slip penalty at every command (mdp/palm_balance.py). Both appended last.
+    if os.environ.get("CARRY_PALM_BALANCE", "0") == "1":
+        from humanoid_carry_mjlab.mdp import palm_balance
+        for g in ("actor", "critic"):
+            cfg.observations[g].terms["balance_zmp"] = ObservationTermCfg(func=palm_balance.balance_obs)
+        cfg.observations["critic"].terms["balance_priv"] = ObservationTermCfg(func=palm_balance.balance_privileged)
+        cfg.rewards["capture_point_support"] = RewardTermCfg(
+            func=palm_balance.capture_point_support, weight=float(os.environ.get("CARRY_CP_WEIGHT", "-1.0")),
+            params={"margin": 0.05, "std": 0.10})
+        cfg.rewards["foot_slip_any"] = RewardTermCfg(
+            func=palm_balance.foot_slip_any, weight=float(os.environ.get("CARRY_SLIP_ANY_WEIGHT", "-1.0")))
+    # bottleneck tests (EXPERIMENT_LOG §8.8), both off by default:
+    #   CARRY_HAND_REL_WEIGHT>0   tight reward on the left-minus-right palm vector (bar / box geometry), std
+    #                             CARRY_HAND_REL_STD (m); pair with CARRY_TIGHT_HAND_WEIGHT=0 to relax the absolute
+    #                             targets to the loose (15 cm) compliant term only
+    #   CARRY_POSE_STD_SCALE      multiplies every default-posture tolerance (standing 0.05 rad on all joints)
+    rel_w = float(os.environ.get("CARRY_HAND_REL_WEIGHT", "0"))
+    if rel_w > 0:
+        cfg.rewards["hand_relative_tight"] = RewardTermCfg(
+            func=carry_mdp.bimanual_relative_hand_error, weight=rel_w,
+            params={"command_name": "hand_pose", "left_site_name": LEFT_HAND_SITE,
+                    "right_site_name": RIGHT_HAND_SITE, "std": float(os.environ.get("CARRY_HAND_REL_STD", "0.02"))})
+    pose_scale = float(os.environ.get("CARRY_POSE_STD_SCALE", "1"))
+    if pose_scale != 1.0 and "pose" in cfg.rewards:
+        p = cfg.rewards["pose"].params
+        for key in ("std_standing", "std_walking", "std_running"):
+            if key in p:
+                p[key] = {k: v * pose_scale for k, v in p[key].items()}
+    if not play:
+        if palm_wrench.V2:
+            cfg.curriculum["palm_wrench"] = CurriculumTermCfg(func=palm_wrench.palm_wrench_curriculum_v2, params={})
+            cfg.events["palm_mass"] = EventTermCfg(func=palm_wrench.palm_mass_episode, mode="reset", params={})
+        else:
+            cfg.curriculum["palm_wrench"] = CurriculumTermCfg(func=palm_wrench.palm_wrench_curriculum, params={})
 
 
 def _add_oracle_force_observation(cfg: ManagerBasedRlEnvCfg) -> None:

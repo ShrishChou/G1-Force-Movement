@@ -1,0 +1,40 @@
+{
+ "box": {
+  "static_drift_cm": 0.4089859366416926,
+  "slip_or_tip_accel_ms2": 1.9312500000000001,
+  "slip_or_tip_tilt_deg": 19.75,
+  "expected": "static drift ~0; with friction 1.0 sliding needs ~45 deg / ~9.8 m/s^2, tipping can come earlier"
+ },
+ "tray": {
+  "static_drift_cm": 0.4277569722384329,
+  "slip_or_tip_accel_ms2": 0.37375,
+  "slip_or_tip_tilt_deg": 5.375,
+  "expected": "static drift ~0; with friction 1.0 sliding needs ~45 deg / ~9.8 m/s^2, tipping can come earlier"
+ },
+ "water": {
+  "static_drift_cm": NaN,
+  "slip_or_tip_accel_ms2": null,
+  "slip_or_tip_tilt_deg": null,
+  "expected": "static drift ~0; with friction 1.0 sliding needs ~45 deg / ~9.8 m/s^2, tipping can come earlier"
+ },
+ "bucket": {
+  "period_s": 1.3554545454545452,
+  "period_theory_s": 1.3481051108126876,
+  "amplitude_ratio_after_8s": 0.8050062874562428
+ },
+ "pole": {
+  "static_force_L_N": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "static_force_R_N": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "expected_each_z_N": -19.62,
+  "yaw_torque_Nm_median": null,
+  "expected_yaw_torque_Nm": 0.9942801544401543
+ }
+}
