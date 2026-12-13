@@ -1265,6 +1265,99 @@ figures: `docs/figures/capability/`.
    Training loads: T0 / W2 / M1 have the same force magnitudes (p50 6.5-7.7 N, p90 15-16 N) and moments; M1's
    force rate is 3-4x higher. The old C: p90 151 N, 617 N/s, 2.2 falls per minute, 12 % motor saturation.
 
+### 15. Next phase: diagnostics, evaluation validity, hybrid runs (2026-12-12)
+Plan: `docs/NEXT_PHASE_PLAN.md`. Objective and the four benchmarks unchanged (§13). Frozen G0c and W1 (seed 0) unless noted.
+
+**Priority 1: why G0c stays upright but misses the task.** `eval/capability_sweep.py` now records success split into speed,
+hand position, orientation (<= 10 deg), net yaw (<= 0.1 rad/s), drift (<= 0.05 m/s) and all six together, plus the
+palm-error split into bias, oscillation, common-mode and left-right (`analysis/results/diag/capability.md`).
+
+| at 0.5 m/s, G0c | 0 N | 10 N | 20 N | 30 N |
+|---|---|---|---|---|
+| speed ok % | 50 | 45 | 26 | 9 |
+| hand position ok % | 100 | 80 | 16 | 3 |
+| orientation ok % | 0 | 4 | 0 | 0 |
+| upright % | 100 | 100 | 93 | 44 |
+| palm error: bias / oscillation cm | 0.9 / 1.1 | 1.2 / 1.2 | 1.7 / 1.8 | 2.4 / 2.5 |
+
+- **Speed.** The actor has no base-velocity observation (only the critic does). A PI outer loop on the command
+  (`--vel-fb 1.0:0.5:0.3`, no retraining) brings speed to 0.89-0.99 of the command and speed-ok from 45 to 98 % (10 N)
+  and 26 to 73 % (20 N) at 0.5 m/s; success 38 -> 68 % at 10 N. It costs upright at 1 m/s (79 -> 61 %) and 20 N (93 -> 86 %).
+  So the speed shortfall is calibration/observability, not capacity (R2 tests putting velocity in the actor).
+- **Hand position is then the binding failure:** hand-ok 12-16 % at 20 N with or without velocity feedback. Bias and
+  oscillation grow equally with load; they are each about half of the error.
+- **Orientation is not tracked at all.** Orientation set (4 grips x 9 hand positions x 0/0.3 m/s): G0c's palm-normal error
+  is 17-21 deg for "inward" (its default pose) and 83-110 deg for up, down and forward, i.e. it ignores the command.
+- **Yaw.** The first yaw metric averaged |instantaneous yaw rate| and measured gait twist (0.22 rad/s); fixed to the net
+  (signed mean) rate, with the twist reported as `yaw_osc`. Net turning is still 0.12 rad/s at 0 N and 0.29 rad/s at 20 N
+  (yaw ok 37 % / 29 %). 6-D success is 0 % in every cell.
+- **Asymmetric loads** (`change_sweep --scenarios asym|asymc|asymfix:<total N>`, 0.3 m/s): G0c and W1 never fall and
+  keep walking (walking_after 100 % up to 50 N total). Hand recovery fails above ~40 N total, but equally in the
+  constant 50/50 and constant 70/30 controls, so the earlier "0 % asymmetric" was a hand-accuracy-at-that-load
+  limit, not an inability to adapt to the change. n = 8 per cell; W1 cells are noisy.
+- **Sensing** (G0c vs N0t, one degradation at a time; walking omni sweep + the six transferring objects, uni mode):
+
+  | G0c actor sees | upright 20 N / 30 N % | objects mean % |
+  |---|---|---|
+  | exact | 95 / 64 | 73 |
+  | noise 3 N | 93 / 58 | 73 |
+  | delay 20 / 40 / 80 ms (fixed) | 96 / 69, 93 / 70, 96 / 69 | 79, 79, 73 |
+  | bias 2 N | 94 / 62 | 65 |
+  | bias 5 N | 76 / 46 | 44 |
+  | 3 N + 5 N + 0-80 ms | 73 / 43 | 34 |
+
+  Noise and delay cost nothing; a constant bias is what breaks the force-observing walker. N0t (no force in the actor)
+  is unaffected by every degradation but sits at 32 %. (The first bias runs also put a 5 N·m bias on the palm-torque
+  observation, beyond the 3 N·m training range; `CARRY_TORQUE_NOISE_SCALE`, set to 0.1 above, separates the two.)
+
+**Priority 2: evaluation validity.**
+- **Water.** The 40-sphere water went NaN on the GPU at rest with condim 1 / friction 0, condim 3 / 0.05 and 0.2. Replaced
+  by the standard equivalent mechanical slosh model (`TASK_WATER_MODEL=slosh`, default): half the liquid on a 0.14 m
+  two-hinge pendulum (1.3 Hz, the first lateral mode of the half-full tank), half rigid. CPU and GPU agree (static drift
+  0.41 cm, slip/tip at 1.96 m/s² / 24.7 deg on both); no NaN in the G0c task run; field 88 %, uni 0 % (falls off the palms).
+- **Palms-up objects with body contact.** Torso, elbow and wrist collision geoms now collide with supported objects and
+  the object starts 6 cm ahead of the hands (`--body-contact 1 --support-fwd 0.06`). Box, ball-in-box and tray still drop
+  100 % at 2.1-3.3 s, during the load-up and before walking, for G0c and G2, standing or walking; forcing the palm-up
+  wrist pose ("ideal") makes every robot fall. The four palms-up objects stay a reported failure of the mitten hand +
+  current policies, not a simulation artifact.
+- NaN detection now covers the whole scene (qpos and qvel of every body).
+
+**Priority 3: hybrid analytical + RL.**
+- `CARRY_ARM_IK=full|residual` (`palm_wrench._arm_ik`): damped least squares on each 7-joint arm toward the commanded palm
+  position and orientation, written as the arm PD targets every physics step. First check on frozen G0c: the IK
+  math is right (inward grip 3-5 deg vs G0c's 17-21 deg) but the target was re-based on the current joint angles each
+  step with 0.2 rad steps (~40 rad/s) and the residual offset never settled, and the frozen walker fell (0-44 % upright).
+  Now a persistent target moving at <= 3 rad/s (`CARRY_ARM_IK_RATE`), kept within 0.3 rad of the joint, inside the soft
+  limits, with the residual added as 0.25 x the policy's own arm action. Re-check (standing, 0 N, trace with
+  `CARRY_ARM_IK_DEBUG=1`): the IK closes the start-up gap (hand 29 cm below the commanded height at reset) to 0.7 cm / 1.6
+  deg by 1.1 s, but the frozen G0c still falls at ~1.5-2.5 s: its own arm actions saturate against arms that no longer
+  follow them (out-of-distribution observations). A frozen policy cannot test the hybrid, so R3/R4 were launched
+  (seeds 0 and 2) rather than gated on it. The IK target now also follows the command's active frame (torso or pelvis).
+- Matrix water results of G0c and W1 from the sphere model were moved to `tasks_water_spheres.json` and rerun with the
+  slosh model (also used for every R walker).
+- Training (from G0c model_2999, seeds 0 and 2, 3000 iterations; R0-R2 done 2026-12-12, R3/R4 launched 2026-12-13): R0 `s2w2r0` (same budget, no change), R1 `s2w2r1`
+  (net-wrench observation + load coverage 0-95 % of each direction's limit), R2e/R2n `s2w2r2e|n` (actor gets base
+  linear velocity, exact / ±0.1 m/s noise).
+
+**R0-R2 capability (seed 0, frozen sweep):** 3000 more iterations of G0c (R0) lower unloaded speed tracking (success at
+0.5 m/s 50 -> 18 %); exact base velocity in the actor (R2e) gives the best unloaded speed (speed ok 62 %, success 61 % at
+0.5 m/s, 78 % at 0.3) but the gain is gone by 20 N (4 %); ±0.1 m/s noisy velocity (R2n) is in between and has the
+lowest net yaw (0.06 rad/s, yaw ok 82 % at 0 N); net-wrench + 0-95 % load coverage (R1) is worse on hand accuracy
+(3.7 cm at 20 N vs 2.4-2.7). No walker meets the 2 cm hand target at 20 N more than ~20 % of the time.
+
+**Arm action range (found 2026-12-13).** Orientation error for up / down / forward grips is 89-105 deg for G0c and every
+R walker: `clip_actions=1.0` (rl_cfg) x the arm action scale 0.4386 lets each arm joint move only ±0.44 rad from its
+default, so those grips (~90 deg of forearm/wrist rotation) are outside the action space. This, not the reward, is why
+orientation was never learned, and it bears on the palms-up carry failures. `CARRY_ARM_ACTION_CLIP=k` widens the arm
+joints to ±k (legs and waist stay ±1); R6 `s2w2r6` (k = 4, ±1.75 rad) and R6g `s2w2r6g` (+ G2's orientation reward) launched
+from G0c, seeds 0 and 2. R3 (IK arms) bypasses the clip and is the reachability check.
+
+**Code:** `eval/capability_sweep.py` (`--set orient`, `--vel-fb`, `--tag`, split success, error decomposition, net yaw),
+`eval/change_sweep.py` (asym scenarios, walking_after), `eval/tasks_sim.py` (slosh water, body contact, support offset,
+scene NaN, speed-0 runs), `palm_wrench.py` (ARM_IK, LOAD_COVERAGE, fixed delay, torque noise scale),
+`env_cfg_stage2.py` (`CARRY_ACTOR_LINVEL`), stages `s2w2r0-r4` in `baselines/run_segment.py`,
+`analysis/capability_report.py` (sections 3b/3c, string fields).
+
 ## 7. Code added
 - `analysis/g1_arm_model.py`, `analysis/arm_load_budget.py`, `analysis/arm_observer_check.py`, `analysis/h2_decompose.py`
 - `baselines/run_segment.py`, `baselines/train.sbatch`, `baselines/eval.sbatch`

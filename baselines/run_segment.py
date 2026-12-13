@@ -136,6 +136,19 @@ STAGES["s2w2g2"] = (*_base, dict(_t0, CARRY_HAND_ORIENT_WEIGHT="2.0", CARRY_HAND
 STAGES["s2w2tn0"] = (*_base, dict(_t0, CARRY_FORCE_OBS_NOISE="3,5,4"))
 STAGES["s2w2tn1"] = (*_base, dict(_t0, CARRY_FORCE_OBS_ACTOR="0", CARRY_PALM_WRENCH_FF="0"))
 STAGES["s2w2tn1a"] = (*_base, dict(_t0, CARRY_FORCE_OBS_ACTOR="0"))
+# EXPERIMENT_LOG §15, all warm-started from G0c (g0c-bal-seed*, model_2999), 3000 it: R0 G0c continued; R1 W1 net
+# wrench + load coverage by capacity fraction; R2e / R2n actor sees base linear velocity exact / +-0.1 m/s noise;
+# R3 arms by analytical IK to the palm pose (policy arm actions ignored); R4 IK + 0.25 x policy arm residual
+STAGES["s2w2r0"] = (*_base, dict(_t0))
+STAGES["s2w2r1"] = (*_base, dict(_t0, CARRY_NET_WRENCH="1", CARRY_LOAD_COVERAGE="1"))
+STAGES["s2w2r2e"] = (*_base, dict(_t0, CARRY_ACTOR_LINVEL="exact"))
+STAGES["s2w2r2n"] = (*_base, dict(_t0, CARRY_ACTOR_LINVEL="noisy"))
+STAGES["s2w2r3"] = (*_base, dict(_t0, CARRY_ARM_IK="full"))
+STAGES["s2w2r4"] = (*_base, dict(_t0, CARRY_ARM_IK="residual"))
+# §15: arm joints were limited to +-0.44 rad from default by the +-1 raw-action clip; R6 widens it to +-4 (+-1.75 rad)
+STAGES["s2w2r6"] = (*_base, dict(_t0, CARRY_ARM_ACTION_CLIP="4"))
+STAGES["s2w2r6g"] = (*_base, dict(_t0, CARRY_ARM_ACTION_CLIP="4", CARRY_HAND_ORIENT_WEIGHT="2.0",
+                                  CARRY_HAND_ORIENT_STD="0.25", CARRY_HAND_ORIENT_COARSE_WEIGHT="1.0"))
 
 
 def segments(exp: str, run: str) -> list[tuple[int, Path]]:

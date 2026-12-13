@@ -12,10 +12,11 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
-ROOT = Path("eval_out/capability")
-FIG = Path("docs/figures/capability")
-OUT = Path("analysis/results/capability/capability.md")
-ORDER = ["B5", "T0", "G0c", "G2", "W1", "W2", "W3", "M1"]
+import sys
+ROOT = Path(sys.argv[1] if len(sys.argv) > 1 else "eval_out/capability")
+FIG = Path(sys.argv[2] if len(sys.argv) > 2 else "docs/figures/capability")
+OUT = Path(sys.argv[3] if len(sys.argv) > 3 else "analysis/results/capability/capability.md")
+ORDER = ["G0c", "W1", "R0", "R1", "R2e", "R2n", "R3", "R4"]
 SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600"]           # reference palette, categorical slots 1-4
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
 SEQ = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
@@ -23,15 +24,22 @@ SEQ = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7
 
 def load(w, kind):
     P = {}
-    for f in sorted(glob.glob(str(ROOT / w / "seed*" / f"capability_{kind}*.json"))):
+    fs = sorted(glob.glob(str(ROOT / w / "seed*" / f"capability_{kind}*.json")) + glob.glob(str(ROOT / w / f"capability_{kind}*.json")))
+    for f in [x for x in fs if "_fb" not in x]:
         p = json.load(open(f))["per_env"]
         for k, v in p.items():
             P.setdefault(k, []).extend(v)
-    return {k: np.array(v, dtype=object if k in ("dir", "dirname", "dist") else float) for k, v in P.items()}
+    out = {}
+    for k, v in P.items():
+        try:
+            out[k] = np.array(v, dtype=object if k in ("dir", "dirname", "dist") else float)
+        except (TypeError, ValueError):
+            out[k] = np.array(v, dtype=object)
+    return out
 
 
-B = {w: load(w, "base") for w in ORDER if glob.glob(str(ROOT / w / "seed*" / "capability_base*.json"))}
-E = {w: load(w, "extras") for w in ORDER if glob.glob(str(ROOT / w / "seed*" / "capability_extras*.json"))}
+B = {w: load(w, "base") for w in ORDER if load(w, "base")}
+E = {w: load(w, "extras") for w in ORDER if load(w, "extras")}
 W = [w for w in ORDER if w in B]
 md = ["# Walking capability under hand loads (screening, seed 0)", "",
       "Command held from 1 s; load ramps on over 0.5 s at 4 s + gait phase; metrics 7-15 s. Success = upright AND "
@@ -81,14 +89,40 @@ for w in W:
     P = B[w]
     row = []
     for s in SP:
-        best = 0
+        best = 0 if m_(P, (P["speed"] == s) & (P["mag"] == 0), "success") >= 0.8 else None   # none qualifying
         for mg in (10, 20, 30):
+            if best is None:
+                break
             if m_(P, (P["speed"] == s) & (P["mag"] == mg), "success") >= 0.8:
                 best = mg
         MAXF[(w, s)] = best
-        row.append(f"{best} N")
+        row.append("none (fails at 0 N)" if best is None else f"{best} N")
     md.append(f"| {w} | " + " | ".join(row) + " |")
 md.append("")
+
+# --- 3b. which condition fails (split success) and hand-error decomposition, when recorded
+if all("speed_ok" in B[w] for w in W):
+    md += ["## 3b. Split success (0.5 m/s): speed / hand position / orientation <= 10 deg / yaw / drift / all six", "",
+           "| walker | load | speed ok | hand ok | orientation ok | yaw ok | drift ok | 6D success |",
+           "|---|---|---|---|---|---|---|---|"]
+    for w in W:
+        P = B[w]
+        for mg in (0, 10, 20, 30):
+            k = (P["speed"] == 0.5) & (P["mag"] == mg)
+            if not k.any():
+                continue
+            md.append(f"| {w} | {mg} N | " + " | ".join(f"{100 * m_(P, k, c):.0f}" for c in
+                      ("speed_ok", "hand_ok", "ori_ok", "yaw_ok", "drift_ok", "success_6d")) + " |")
+    md += ["", "## 3c. Palm error decomposition (0.5 m/s, upright): bias (constant) / oscillation (RMS about the mean) / "
+           "common-mode / left-right (cm)", "", "| walker | 0 N | 10 N | 20 N | 30 N |", "|---|---|---|---|---|"]
+    for w in W:
+        P = B[w]
+        row = []
+        for mg in (0, 10, 20, 30):
+            k = (P["speed"] == 0.5) & (P["mag"] == mg) & (P["upright"] > 0.5)
+            row.append(" / ".join(f"{m_(P, k, c):.1f}" for c in ("bias_cm", "osc_cm", "common_cm", "relative_cm")) if k.any() else "–")
+        md.append(f"| {w} | " + " | ".join(row) + " |")
+    md.append("")
 
 # --- 4. by force direction at 20 N, 0.5 m/s
 DN = ["fwd", "back", "left", "right", "up", "down", "diag"]

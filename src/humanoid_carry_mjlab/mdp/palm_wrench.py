@@ -59,6 +59,19 @@ ACTOR_FORCE = os.environ.get("CARRY_FORCE_OBS_ACTOR", "1") == "1"
 # sustained 20 | gradual change to a new force 15 | sudden change 10 | left/right redistribution 15 | direction
 # rotation 10 | oscillation 10 | motion-dependent drag 10 (relative shares, CARRY_CHANGE_P overrides).
 CHANGE = os.environ.get("CARRY_CHANGE", "0") == "1"
+# EXPERIMENT_LOG §15. CARRY_LOAD_COVERAGE=1: each cycle's magnitude is a fraction of the direction's capacity (static
+# limit table, capped at CARRY_LOAD_CAP N) drawn from bins: 0 (15 %), 0-25 % (15), 25-50 % (25), 50-75 % (25),
+# 75-95 % (20), instead of U(0, curriculum level). CARRY_ARM_IK=full|residual: the arms are driven by damped
+# least-squares IK to the commanded palm position and orientation (full: policy arm actions ignored; residual: + 0.25 x
+# the policy's arm deviation from its default pose); waist and legs stay with the policy.
+COVERAGE = os.environ.get("CARRY_LOAD_COVERAGE", "0") == "1"
+LOAD_CAP = float(os.environ.get("CARRY_LOAD_CAP", "60"))
+ARM_IK = os.environ.get("CARRY_ARM_IK", "")
+IK_RATE = float(os.environ.get("CARRY_ARM_IK_RATE", "3.0"))      # rad/s cap on the IK target's motion
+IK_LEASH = float(os.environ.get("CARRY_ARM_IK_LEASH", "0.3"))    # rad: target kept within this of the joint
+IK_RES = float(os.environ.get("CARRY_ARM_IK_RES", "0.25"))
+ARM_ACTION_CLIP = float(os.environ.get("CARRY_ARM_ACTION_CLIP", "1.0"))   # raw-action clip on arm joints (>1 widens)
+IK_DEBUG = bool(int(os.environ.get("CARRY_ARM_IK_DEBUG", "0")))       # residual scale on the policy's arm action
 CH_P = tuple(float(x) for x in os.environ.get("CARRY_CHANGE_P", "20:15:10:15:10:10:10").replace(":", ",").split(","))
 
 
@@ -69,7 +82,10 @@ def actor_view(env, f: torch.Tensor, key: str) -> torch.Tensor:
         return torch.zeros_like(f)
     if FORCE_NOISE is None:
         return f
-    sd, bs, dl = FORCE_NOISE
+    sd, bs, dl = FORCE_NOISE[:3]
+    if key == "torque":                                             # N·m: scaled separately (default as before)
+        sd, bs = sd * TORQUE_NOISE_SCALE, bs * TORQUE_NOISE_SCALE
+    fixed = len(FORCE_NOISE) > 3 and FORCE_NOISE[3] > 0           # 4th value 1: delay exactly dl steps (eval)
     D = int(dl) + 1
     st = env.__dict__.setdefault("_fobs", {})
     if key not in st:
@@ -85,10 +101,12 @@ def actor_view(env, f: torch.Tensor, key: str) -> torch.Tensor:
     if bool(fresh.any()):
         n = int(fresh.sum())
         s_["bias"][fresh] = bs * torch.randn(n, *f.shape[1:], device=f.device)
-        s_["delay"][fresh] = torch.randint(0, D, (n,), device=f.device)
+        s_["delay"][fresh] = torch.full((n,), D - 1, device=f.device, dtype=torch.long) if fixed else \
+            torch.randint(0, D, (n,), device=f.device)
         s_["buf"][:, fresh] = f[fresh].unsqueeze(0)
     out = s_["buf"][s_["delay"], torch.arange(f.shape[0], device=f.device)]
     return out + s_["bias"] + sd * torch.randn_like(f)
+TORQUE_NOISE_SCALE = float(os.environ.get("CARRY_TORQUE_NOISE_SCALE", "1"))
 _h = os.environ.get("CARRY_PALM_HOLD", "")
 HOLD = tuple(float(x) for x in _h.replace(":", ",").split(",")) if _h else None
 
@@ -230,6 +248,19 @@ class PalmWrenchAction(UncappedJointPositionAction):
         self._ml_kd = torch.tensor(kd, device=dev)
         self._ml_L = torch.tensor(lm, device=dev)
         self.motor_sat = torch.zeros(N, device=dev)              # fraction of upper motors at their limit (info)
+        if ARM_IK:
+            self._ik_tid, self._ik_j = [], []
+            for h, sd in enumerate(("left", "right")):
+                ids = [names.index(f"{sd}_{a}_joint") for a in ARM]
+                self._ik_tid.append(tid[ids])
+                self._ik_aidx = getattr(self, "_ik_aidx", []) + [torch.tensor(ids, device=dev)]
+                self._ik_j.append(self._chain_j[h][len(WAIST):])
+            self._default_q = self._entity.data.default_joint_pos
+            lim = self._entity.data.soft_joint_pos_limits                                 # (N, nj, 2)
+            self._ik_lim = [lim[:, t] for t in self._ik_tid]
+            self._ik_q = [torch.full((N, len(ARM)), float("nan"), device=dev) for _ in range(2)]
+            self._ik_pol = [self._default_q[:, t].clone() for t in self._ik_tid]           # policy arm targets
+            self._ik_step = IK_RATE * float(env.physics_dt if hasattr(env, "physics_dt") else env.cfg.sim.mujoco.timestep)
         from humanoid_carry_mjlab.mdp import mech_load as _ML
         self.mech = _ML.MechLoads(N, dev) if _ML.MECH else None  # CARRY_MECH: state-dependent mechanical loads
         self.timer = torch.zeros(N, device=dev)
@@ -272,6 +303,11 @@ class PalmWrenchAction(UncappedJointPositionAction):
             m_r = torch.where(both, m_l * lim_r / lim_l.clamp(min=1e-6), torch.rand(n, device=dev) * rb[b_r] * lim_r)
         else:
             m_l, m_r = rho * lim_l, rho * lim_r
+        if COVERAGE:
+            bins = torch.tensor([[0.0, 0.0], [0.0, 0.25], [0.25, 0.5], [0.5, 0.75], [0.75, 0.95]], device=dev)
+            bi = torch.multinomial(torch.tensor([0.15, 0.15, 0.25, 0.25, 0.20], device=dev), n, replacement=True)
+            fr = bins[bi, 0] + (bins[bi, 1] - bins[bi, 0]) * torch.rand(n, device=dev)
+            m_l, m_r = fr * lim_l.clamp(max=LOAD_CAP), fr * lim_r.clamp(max=LOAD_CAP)
         m_r = torch.where(both, m_l.minimum(m_r), m_r); m_l = torch.where(both, m_r, m_l)
         left_only = one & (torch.rand(n, device=dev) < 0.5)
         right_only = one & ~left_only
@@ -464,6 +500,8 @@ class PalmWrenchAction(UncappedJointPositionAction):
             if self.cfg.ff_clip:
                 tau = torch.maximum(torch.minimum(tau, L), -L)
             dat.qfrc_applied[:, v] = torch.nan_to_num(tau)
+        if ARM_IK:                                       # analytical palm-pose tracking on the arms
+            self._arm_ik(dat, R)
         if MOTOR_LIMIT:                                  # fold compensation into the motors, clamp the total
             v = self._ml_v
             ed = self._entity.data
@@ -477,6 +515,71 @@ class PalmWrenchAction(UncappedJointPositionAction):
             self._entity.set_joint_position_target(torch.nan_to_num(new_tgt), joint_ids=self._ml_tid)
             dat.qfrc_applied[:, v] = 0.0
 
+    def _arm_ik(self, dat, R):
+        """One damped least-squares step per substep toward the commanded palm pose; written as PD targets."""
+        from mjlab.utils.lab_api.math import quat_apply
+        env = self._env
+        ed = self._entity.data
+        cmd = env.command_manager.get_term("hand_pose")
+        if cmd.torso_relative:                                                           # the command's live frame
+            rp = ed.body_link_pos_w[:, cmd._torso_body_id]
+            rq = ed.body_link_quat_w[:, cmd._torso_body_id]
+        else:
+            rq, rp = ed.root_link_quat_w, ed.root_link_pos_w
+        st = getattr(env, "_hand_orient", None)
+        N = self.num_envs
+        for h in range(2):
+            pt = rp + quat_apply(rq, cmd.target_local(h))
+            p = dat.site_xpos[:, self._site[h]]
+            ep = pt - p
+            q = dat.xquat[:, self._body[h]]
+            nl = torch.tensor([[0.0, -1.0 if h == 0 else 1.0, 0.0]], device=self.device).expand(N, 3)
+            fl = torch.tensor([[1.0, 0.0, 0.0]], device=self.device).expand(N, 3)
+            nc, fc = quat_apply(q, nl), quat_apply(q, fl)
+            if st is not None:
+                nt = torch.einsum("nij,nj->ni", R, st["n"][:, h])
+                ft = torch.einsum("nij,nj->ni", R, st["f"][:, h])
+                eo = 0.5 * (torch.cross(nc, nt, dim=-1) + torch.cross(fc, ft, dim=-1))
+            else:
+                eo = torch.zeros_like(ep)
+            jj = self._ik_j[h]
+            ax, an = dat.xaxis[:, jj], dat.xanchor[:, jj]                                  # (N, 7, 3)
+            Jp = torch.cross(ax, (p.unsqueeze(1) - an), dim=-1)                            # (N, 7, 3)
+            J = torch.cat([Jp, ax], -1).transpose(1, 2)                                     # (N, 6, 7)
+            e = torch.cat([ep, 0.5 * eo], -1).unsqueeze(-1)
+            JJt = J @ J.transpose(1, 2) + (0.05 ** 2) * torch.eye(6, device=self.device)
+            dq = (J.transpose(1, 2) @ torch.linalg.solve(JJt, e)).squeeze(-1)
+            ids = self._ik_tid[h]
+            q_now = ed.joint_pos[:, ids]
+            qi = self._ik_q[h]
+            fresh = (env.episode_length_buf == 0) | ~torch.isfinite(qi).all(-1)          # (re)start at the current pose
+            qi = torch.where(fresh.unsqueeze(-1), q_now, qi)
+            # persistent IK target: moves toward the DLS solution at <= IK_RATE rad/s, stays within IK_LEASH of q
+            qi = qi + (q_now + dq - qi).clamp(-self._ik_step, self._ik_step)
+            qi = torch.minimum(torch.maximum(qi, q_now - IK_LEASH), q_now + IK_LEASH)
+            lo, hi = self._ik_lim[h][..., 0], self._ik_lim[h][..., 1]
+            qi = torch.minimum(torch.maximum(qi, lo), hi)
+            self._ik_q[h] = qi
+            tgt = qi
+            if ARM_IK == "residual":                                                    # learned offset on top
+                tgt = tgt + IK_RES * (self._ik_pol[h] - self._default_q[:, ids])
+            self._entity.set_joint_position_target(torch.nan_to_num(tgt), joint_ids=ids)
+            if IK_DEBUG:
+                self._ik_dbg = getattr(self, "_ik_dbg", 0) + (h == 1)
+                if h == 1 and self._ik_dbg % 20 == 0 and self._ik_dbg <= 800:
+                    print(f"[ikdbg] sub {self._ik_dbg} t={float(env.episode_length_buf[0]) * float(env.step_dt):.2f} "
+                          f"ep={float(ep[0].norm()):.3f} eo={float(eo[0].norm()):.3f} dq={float(dq[0].abs().max()):.3f} "
+                          f"qi-q={float((qi[0] - q_now[0]).abs().max()):.3f} q={[round(float(x), 2) for x in q_now[0]]} "
+                          f"tgt={[round(float(x), 2) for x in tgt[0]]} pol={[round(float(x), 2) for x in self._ik_pol[h][0]]} "
+                          f"pelz={float(ed.root_link_pos_w[0, 2]):.2f}", flush=True)
+                    if self._ik_dbg <= 60:
+                        from mjlab.utils.lab_api.math import quat_apply_inverse
+                        pr = quat_apply_inverse(ed.root_link_quat_w, p - ed.root_link_pos_w)
+                        print(f"[ikdbg2] torso_rel={cmd.torso_relative} tl={cmd.target_local(h)[0].tolist()} "
+                              f"hp_b={cmd.hand_pose_b[0, 3:].tolist()} p_pelvis={pr[0].tolist()} "
+                              f"pt_w={pt[0].tolist()} p_w={p[0].tolist()} rp={rp[0].tolist()} "
+                              f"site_pos_w={ed.site_pos_w[0].tolist() if hasattr(ed, 'site_pos_w') else None}", flush=True)
+
     def bucket(self) -> torch.Tensor:
         """Per env, which curriculum bucket the current moment belongs to: band of the load being applied (or of
         the carried mass: 0), the previous cycle's band during the rest that follows it, NB for none-mode cycles."""
@@ -487,7 +590,16 @@ class PalmWrenchAction(UncappedJointPositionAction):
         return torch.where(mass, torch.zeros_like(out), out)
 
     def process_actions(self, actions: torch.Tensor):
+        if ARM_ACTION_CLIP > 1.0:                        # legs/waist keep +-1; arms get +-ARM_ACTION_CLIP
+            if not hasattr(self, "_arm_mask"):
+                self._arm_mask = torch.tensor([any(k in n for k in ("shoulder", "elbow", "wrist"))
+                                               for n in self.target_names], device=actions.device)
+            lim = torch.where(self._arm_mask, ARM_ACTION_CLIP, 1.0)
+            actions = torch.maximum(torch.minimum(actions, lim), -lim)
         super().process_actions(actions)
+        if ARM_IK:                                       # the policy's own arm targets (residual mode)
+            pa = self._processed_actions
+            self._ik_pol = [pa[:, a] for a in self._ik_aidx]
         if not (V2 and self.cfg.schedule):
             return
         env = self._env

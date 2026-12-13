@@ -28,6 +28,7 @@ ap.add_argument("--out", required=True)
 ap.add_argument("--trials", type=int, default=4)
 ap.add_argument("--seed", type=int, default=4321)
 ap.add_argument("--speed", type=float, default=0.3)
+ap.add_argument("--scenarios", default="", help="override, ; separated, e.g. asym:20;asymc:20;asymfix:20 (total N)")
 A = ap.parse_args()
 os.environ.update({"CARRY_UNCAPPED": "1", "CARRY_PALM_WRENCH": "1", "CARRY_PALM_WRENCH_SCHEDULE": "0",
                    "CARRY_PALM_WRENCH_FF": os.environ.get("CARRY_PALM_WRENCH_FF", "1"), "CARRY_PALM_WRENCH_OBS": "1"})
@@ -75,13 +76,19 @@ def force(name: str, t: float, ramp: float) -> tuple:
         return dn(tot * sh), dn(tot * (1 - sh))
     if name == "cmdturn":
         f = dn(15.0 * ramp); return f, f
+    if ":" in name:                                   # magnitude sweep: asym (50/50 -> 70/30 at T_EV), asymc (50/50
+        kind, tot = name.split(":")                    # throughout), asymfix (70/30 throughout); tot = total N
+        tot = float(tot) * ramp
+        sh = {"asym": 0.7 if ev else 0.5, "asymc": 0.5, "asymfix": 0.7}[kind]
+        return dn(tot * sh), dn(tot * (1 - sh))
     raise ValueError(name)
 
 
 def main():
     out = Path(A.out)
     out.mkdir(parents=True, exist_ok=True)
-    C = [(s, d, tr) for s in SCEN for d in DIRS for tr in range(A.trials)]
+    scen = tuple(A.scenarios.replace(",", ";").split(";")) if A.scenarios else SCEN
+    C = [(s, d, tr) for s in scen for d in DIRS for tr in range(A.trials)]
     N = len(C)
     t0 = time.time()
     env, venv, runner = be.build(A.ckpt, N, A.seed, video=False)
@@ -136,7 +143,7 @@ def main():
     hold = int(round(1.0 / DT))
     per = {"scenario": [c[0] for c in C], "dir": [c[1] for c in C], "trial": [c[2] for c in C],
            "fell": [], "fell_after_event": [], "recovered": [], "recovery_s": [], "peak_err_cm": [], "pre_err_cm": [],
-           "pre_speed": [], "post_speed": [], "min_speed_ratio": []}
+           "pre_speed": [], "post_speed": [], "min_speed_ratio": [], "walking_after": []}
     for i in range(N):
         fe = not math.isnan(fell[i])
         per["fell"].append(bool(fe))
@@ -161,11 +168,13 @@ def main():
         per["pre_speed"].append(v_pre)
         per["post_speed"].append(float(np.mean(Va[seg, i])) if seg.any() else float("nan"))
         per["min_speed_ratio"].append(float(np.min(Va[seg, i]) / max(v_pre, 0.05)) if seg.any() else float("nan"))
+        late = post & (t >= T_END - 3.0)                                 # still upright and walking at the end
+        per["walking_after"].append(bool((not fe) and late.any() and np.mean(Va[late, i]) >= 0.5 * max(v_pre, 0.05)))
     meta = {"ckpt": A.ckpt, "N": N, "T_EV": T_EV, "speed": A.speed, "wall_s": time.time() - t0,
             "env": {k: v for k, v in os.environ.items() if k.startswith("CARRY_")}}
     json.dump({"meta": meta, "per_env": per}, open(out / "change.json", "w"))
     sc = np.array(per["scenario"])
-    for s in SCEN:
+    for s in scen:
         m = sc == s
         r = np.array(per["recovery_s"])[m]
         print(f"[{s:11s}] fell {100 * np.mean(np.array(per['fell'])[m]):3.0f}% (after change "

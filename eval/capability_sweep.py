@@ -27,7 +27,10 @@ from pathlib import Path
 ap = argparse.ArgumentParser()
 ap.add_argument("--ckpt", required=True)
 ap.add_argument("--out", required=True)
-ap.add_argument("--set", default="base", choices=("base", "extras"))
+ap.add_argument("--set", default="base", choices=("base", "extras", "orient"))
+ap.add_argument("--vel-fb", default="", help="outer-loop velocity feedback 'kp:ki:max' (m/s): command = desired + kp e + "
+                "ki int e, |correction| <= max, integrator frozen while the robot is blocked (< 30 %% of the desired speed)")
+ap.add_argument("--tag", default="")
 ap.add_argument("--speeds", default="0,0.3,0.5,1.0")
 ap.add_argument("--mags", default="10,20,30")
 ap.add_argument("--seed", type=int, default=777)
@@ -60,6 +63,11 @@ def cells():
             C.append((s, h, (0, 0, 0), 0.0, "sym", 0.0, k % 4)); k += 1
             for d, m in itertools.product(AXES + DIAG, mg):
                 C.append((s, h, d, m, "sym", 0.0, k % 4)); k += 1
+    elif A.set == "orient":                                   # grip x hand position x speed x load
+        k = 0
+        for g, hx, hz, s, mgn in itertools.product(("inward", "up", "down", "forward"), (0.20, 0.275, 0.35),
+                                                   (0.05, 0.20, 0.35), (0.0, 0.3), (0.0, 20.0)):
+            C.append((s, 0.0, (0, 0, -1) if mgn else (0, 0, 0), mgn, "sym", 0.0, k % 4, g, hx, hz)); k += 1
     else:
         k = 0
         for h, d, dist in itertools.product(HEAD, [(0, 0, -1), (1, 0, 0), (-1, 0, 0), (0, 1, 0)], ("asym", "single")):
@@ -95,6 +103,15 @@ def main():
                          device=dev)
     F_full = dv.unsqueeze(1) * (2.0 * mag.view(-1, 1, 1) * share.unsqueeze(-1))   # per-hand = 2 x share x mag
     t_on = torch.tensor([T_ON + 0.15 * c[6] for c in C], device=dev)
+    HLt = torch.tensor([[c[8], 0.15, c[9]] if len(c) > 7 else list(HAND_L) for c in C], device=dev)
+    HRt = torch.tensor([[c[8], -0.15, c[9]] if len(c) > 7 else list(HAND_R) for c in C], device=dev)
+    if A.set == "orient":
+        nn = torch.tensor([[HO.GRIPS[c[7]][0], HO.GRIPS[c[7]][1]] for c in C], device=dev)
+        ff = torch.tensor([[HO.GRIPS[c[7]][2], HO.GRIPS[c[7]][2]] for c in C], device=dev)
+        HO.set_targets(env, nn, ff)
+    fb = tuple(float(x) for x in A.vel_fb.split(":")) if A.vel_fb else None
+    integ = torch.zeros(N, 2, device=dev)
+    vh_prev = torch.zeros(N, 2, device=dev)
     LIMV = act._lim_v
     adof = (LIMV > 0).nonzero(as_tuple=False).flatten()
     upper = torch.tensor([i for i, k in enumerate(adof.tolist()) if int(k) in set(act._upper_dofs.tolist())], device=dev)
@@ -105,8 +122,8 @@ def main():
     T = int(round(T_END / DT))
     alive = torch.ones(N, dtype=torch.bool, device=dev)
     fell_t = torch.full((N,), float("nan"), device=dev)
-    cmdh = torch.tensor([HAND_L, HAND_R], device=dev)
-    rec = {k: [] for k in ("vpar", "vperp", "yawerr", "perr", "oerr", "slip", "width", "contact", "sat")}
+    cmdh = torch.stack([HLt, HRt], 1)                                     # (N, 2, 3)
+    rec = {k: [] for k in ("vpar", "vperp", "yawerr", "perr", "oerr", "slip", "width", "contact", "sat", "evec")}
     tl = []
     sensor = env.scene[CONTACT_SENSOR]
     with torch.inference_mode():
@@ -114,7 +131,20 @@ def main():
             t = k * DT
             rig.pin(cond, t)
             walking = t >= T_WALK
-            rig.twist.vel_command_b[:, :2] = U * (sp.unsqueeze(-1) if walking else 0.0)
+            rig.hand_pose.hand_pose_b[:, :3] = HLt
+            rig.hand_pose.hand_pose_b[:, 3:] = HRt
+            if getattr(rig.hand_pose, "torso_relative", False):
+                rig.hand_pose._convert_to_torso_frame(torch.arange(N, device=dev))
+            vdes = U * (sp.unsqueeze(-1) if walking else 0.0)
+            if fb is not None and walking:                               # bounded PI outer loop on velocity
+                e = vdes - vh_prev
+                moving = (vh_prev * U).sum(-1) > 0.3 * sp
+                integ = integ + torch.where(moving.unsqueeze(-1), e, torch.zeros_like(e)) * DT
+                integ = integ.clamp(-fb[2] / max(fb[1], 1e-6), fb[2] / max(fb[1], 1e-6))
+                corr = fb[0] * e + fb[1] * integ
+                corr = corr * (fb[2] / corr.norm(dim=-1, keepdim=True).clamp(min=fb[2]))
+                vdes = vdes + corr
+            rig.twist.vel_command_b[:, :2] = vdes
             rig.twist.vel_command_b[:, 2] = yaw_cmd if walking else 0.0
             rig.twist.is_standing_env[:] = ~(walking & ((sp > 0) | (yaw_cmd != 0)))
             ramp = ((t - t_on) / 0.5).clamp(0, 1)
@@ -130,10 +160,13 @@ def main():
             cy, sy = torch.cos(yawb), torch.sin(yawb)
             vw = d.root_link_lin_vel_w[:, :2]
             vh = torch.stack([cy * vw[:, 0] + sy * vw[:, 1], -sy * vw[:, 0] + cy * vw[:, 1]], -1)
+            vh_prev = vh.clone()
             rec["vpar"].append((vh * U).sum(-1))
             rec["vperp"].append((vh * torch.stack([-U[:, 1], U[:, 0]], -1)).sum(-1))
-            rec["yawerr"].append((d.root_link_ang_vel_w[:, 2] - yaw_cmd).abs())
-            rec["perr"].append(torch.linalg.norm(rig.hand_pos_b() - cmdh, dim=-1).amax(-1))
+            rec["yawerr"].append(d.root_link_ang_vel_w[:, 2] - yaw_cmd)             # signed: net turn, not gait twist
+            ev = rig.hand_pos_b() - cmdh
+            rec["evec"].append(ev)
+            rec["perr"].append(torch.linalg.norm(ev, dim=-1).amax(-1))
             rec["oerr"].append(torch.rad2deg(HO.angle_errors(env)[0]).amax(-1))
             fp = d.body_link_pos_w[:, rig.foot_ids]
             fv = d.body_link_lin_vel_w[:, rig.foot_ids, :2].norm(dim=-1)
@@ -157,17 +190,35 @@ def main():
            "dist": [c[4] for c in C], "yaw_cmd": [c[5] for c in C], "phase": [c[6] for c in C],
            "upright": upright.tolist(), "fell_t": np.nan_to_num(fell, nan=-1).tolist(),
            "v_par": S["vpar"][w].mean(0).tolist(), "v_perp": S["vperp"][w].mean(0).tolist(),
-           "yaw_err": S["yawerr"][w].mean(0).tolist(), "pos_err_cm": (100 * S["perr"][w].mean(0)).tolist(),
+           "yaw_err": np.abs(S["yawerr"][w].mean(0)).tolist(), "yaw_osc": np.abs(S["yawerr"][w]).mean(0).tolist(), "pos_err_cm": (100 * S["perr"][w].mean(0)).tolist(),
            "pos_err_p95_cm": (100 * np.percentile(S["perr"][w], 95, axis=0)).tolist(),
            "ori_err_deg": S["oerr"][w].mean(0).tolist(), "slip": S["slip"][w].mean(0).tolist(),
            "step_width": S["width"][w].mean(0).tolist(), "step_freq": (swaps / (WIN[1] - WIN[0]) / 2).tolist(),
            "torque_sat": S["sat"][w].mean(0).tolist()}
     v = np.array(per["v_par"]); s_ = np.array(per["speed"])
     tol = np.maximum(0.1 * s_, 0.05)
-    per["success"] = (upright & (np.abs(v - s_) <= tol) & (np.array(per["pos_err_cm"]) <= 2.0)).tolist()
+    ew = S["evec"][w]                                                    # (T, N, 2, 3) palm error vectors
+    mu = ew.mean(0)                                                      # constant bias per hand
+    per["bias_cm"] = (100 * np.linalg.norm(mu, axis=-1).max(-1)).tolist()
+    per["osc_cm"] = (100 * np.sqrt((np.linalg.norm(ew - mu[None], axis=-1) ** 2).mean(0)).max(-1)).tolist()
+    per["common_cm"] = (100 * np.linalg.norm(mu.mean(1), axis=-1)).tolist()            # both hands together
+    per["relative_cm"] = (100 * np.linalg.norm(mu[:, 0] - mu[:, 1], axis=-1)).tolist()  # left minus right
+    per["grip"] = [c[7] if len(c) > 7 else "inward" for c in C]
+    per["hand_x"] = [c[8] if len(c) > 7 else HAND_L[0] for c in C]
+    per["hand_z"] = [c[9] if len(c) > 7 else HAND_L[2] for c in C]
+    sp_ok = np.abs(v - s_) <= tol
+    hd_ok = np.array(per["pos_err_cm"]) <= 2.0
+    or_ok = np.array(per["ori_err_deg"]) <= 10.0
+    yw_ok = np.array(per["yaw_err"]) <= 0.1
+    dr_ok = np.abs(np.array(per["v_perp"])) <= 0.05
+    per["speed_ok"], per["hand_ok"], per["ori_ok"] = (upright & sp_ok).tolist(), (upright & hd_ok).tolist(), (upright & or_ok).tolist()
+    per["yaw_ok"], per["drift_ok"] = (upright & yw_ok).tolist(), (upright & dr_ok).tolist()
+    per["success"] = (upright & sp_ok & hd_ok).tolist()
+    per["success_6d"] = (upright & sp_ok & hd_ok & or_ok & yw_ok & dr_ok).tolist()
     meta = {"ckpt": A.ckpt, "set": A.set, "N": N, "window": WIN, "t_on": T_ON, "wall_s": time.time() - t0,
             "env": {k: v for k, v in os.environ.items() if k.startswith("CARRY_")}}
-    json.dump({"meta": meta, "per_env": per}, open(out / f"capability_{A.set}_{A.speeds.replace(',', '_')}.json", "w"))
+    nm = f"capability_{A.set}_{A.speeds.replace(',', '_')}" + (f"_{A.tag}" if A.tag else "")
+    json.dump({"meta": meta, "per_env": per}, open(out / f"{nm}.json", "w"))
     up = np.array(per["upright"])
     print(f"wrote {out}: {N} robots, upright {up.mean():.2f}, success {np.mean(per['success']):.2f}, "
           f"wall {time.time() - t0:.0f}s", flush=True)

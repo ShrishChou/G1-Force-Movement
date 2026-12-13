@@ -51,6 +51,9 @@ ap.add_argument("--palm-override", default="auto", help="support tasks: hold pal
                 "(auto = only for walkers without the orientation command)")
 ap.add_argument("--palm-geom", default="mitten", choices=("mitten", "plate"),
                 help="support contact: the G1 mitten capsule, or a 9 x 7 cm flat palm plate on each hand (§14)")
+ap.add_argument("--body-contact", type=int, default=1, help="support tasks: torso / elbow / forearm collide with the "
+                "object (1), or only the hands (0, before §15)")
+ap.add_argument("--support-fwd", type=float, default=0.06, help="support tasks: object placed this far ahead of the hands")
 ap.add_argument("--grasp-mode", default="auto", choices=("auto", "connect"),
                 help="connect: support objects are gripped at the palm contact points (upper-bound diagnostic)")
 ap.add_argument("--video-envs", default="", help="envs to film, ; separated (env i: level i % 4, path (i // 4) % 4)")
@@ -212,8 +215,29 @@ def build_box(spec, closed=True, inner=(0.30, 0.26, 0.22), shell=1.5, name="obj"
     return b
 
 
+WATER_MODEL = os.environ.get("TASK_WATER_MODEL", "slosh")
+# §15: the 40-sphere water went NaN on the GPU at rest with every contact setting tried (condim 1/3, friction 0-0.2).
+# Default is the standard equivalent mechanical slosh model (Abramson, NASA SP-106): half the liquid mass moves as a
+# pendulum (first lateral mode of a 0.30 x 0.40 m tank half full: 1.2-1.5 Hz -> length 0.14 m, damping ratio ~0.05),
+# the other half is rigid with the box. TASK_WATER_MODEL=spheres keeps the particle water (CPU only).
+WATER_BODIES = ("water_slosh", "water_fixed") if WATER_MODEL == "slosh" else tuple(f"drop{k}" for k in range(40))
+
+
 def build_water(spec):
-    build_box(spec, closed=True, inner=(0.30, 0.40, 0.22), shell=1.0)
+    b = build_box(spec, closed=True, inner=(0.30, 0.40, 0.22), shell=1.0)
+    if WATER_MODEL == "slosh":
+        import mujoco
+        nc = dict(contype=0, conaffinity=0)
+        fx = b.add_body(name="water_fixed", pos=[0, 0, -0.055])
+        fx.add_geom(name="water_fixed_g", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.14, 0.19, 0.05], mass=1.0,
+                    rgba=(0.2, 0.5, 1.0, 0.35), **nc)
+        pv = b.add_body(name="water_slosh", pos=[0, 0, 0.06])
+        for k, ax in (("sx", [1, 0, 0]), ("sy", [0, 1, 0])):
+            pv.add_joint(name=f"water_{k}", type=mujoco.mjtJoint.mjJNT_HINGE, axis=ax, range=[-0.6, 0.6],
+                         limited=True, damping=0.04, armature=0.002)
+        pv.add_geom(name="water_slosh_g", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.04, 0, 0], pos=[0, 0, -0.14],
+                    mass=1.0, rgba=(0.2, 0.5, 1.0, 0.9), **nc)
+        return
     k = 0
     for iz in range(2):
         for iy in range(4):
@@ -221,8 +245,10 @@ def build_water(spec):
                 s = spec.worldbody.add_body(name=f"drop{k}", pos=[-0.11 + 0.055 * ix, -0.0825 + 0.055 * iy,
                                                                    -0.085 + 0.05 * iz])
                 s.add_freejoint(name=f"drop{k}_free")
-                _sphere(s, f"drop{k}_g", 0.022, [0, 0, 0], 0.1, (0.2, 0.5, 1.0, 0.9), condim=1,
-                        friction=[0.0, 0.0, 0.0])
+                cd = int(os.environ.get("TASK_WATER_CONDIM", "1"))
+                fr = float(os.environ.get("TASK_WATER_FRICTION", "0.0"))
+                _sphere(s, f"drop{k}_g", 0.022, [0, 0, 0], 0.1, (0.2, 0.5, 1.0, 0.9), condim=cd,
+                        friction=[fr, 0.005 if fr else 0.0, 0.0001 if fr else 0.0])
                 k += 1
 
 
@@ -312,7 +338,7 @@ TASKS = {
                 grip="up", grasp="support", bottom=0.12, hold_rot=False,
                 paths=("straight", "left90", "omni", "back"),
                 note="closed box (0.32 x 0.42 x 0.24 m) resting on the upturned palms, not attached; mass (kg)"),
-    "water": Task("water", build_water, masses=(2, 4, 6, 8), grip="up", grasp="support", bottom=0.12, hold_rot=False, mass_body="", mass_bodies_all=tuple(f"drop{k}" for k in range(40)),
+    "water": Task("water", build_water, masses=(2, 4, 6, 8), grip="up", grasp="support", bottom=0.12, hold_rot=False, mass_body="", mass_bodies_all=WATER_BODIES,
                   paths=("straight_stop", "left90", "scurve", "omni"),
                   note="closed box (1 kg) with 40 frictionless spheres sloshing inside; level = total sphere mass (kg)"),
     "drop": Task("drop", build_drop, mass_body="ball", masses=(2, 3, 4, 6), grip="up", grasp="support", bottom=0.11, hold_rot=False, paths=("straight", "left90", "omni", "back"),
@@ -393,6 +419,12 @@ def run():
                 wb.add_geom(name=f"robot/{side}_palm_plate", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.045, 0.005, 0.035],
                             pos=[0.11, sg * 0.03, 0.0], contype=2, conaffinity=2, condim=4, mass=0.0,
                             friction=[1.0, 0.02, 0.0001], rgba=(0.9, 0.6, 0.2, 1))
+        if T.grasp == "support" and A.body_contact:            # carried against the chest / forearms like a person
+            for gname in ("torso_collision", "left_elbow_yaw_collision", "right_elbow_yaw_collision",
+                          "left_wrist_collision", "right_wrist_collision"):
+                g = spec.geom(f"robot/{gname}")
+                if g is not None:
+                    g.contype, g.conaffinity = int(g.contype) | 2, int(g.conaffinity) | 2
         if T.grasp == "support":                                # palms touch the object (contact only)
             for side in ("left", "right"):
                 g = spec.geom(f"robot/{side}_hand_collision")
@@ -814,7 +846,7 @@ def run():
                 vids = [int(x) for x in A.video_envs.replace(";", ",").split(",")]
             vid = Vid(env, rig, vids, Path(A.video_dir), f"{T.name}_{mode}", T, masses, P, pth)
         t0 = time.time()
-        drop_ids = [bid(f"drop{i}") for i in range(40)] if T.name == "water" else []
+        drop_ids = [bid(n) for n in WATER_BODIES] if T.name == "water" else []
         with torch.inference_mode():
             for kstep in range(steps):
                 t = kstep * 0.02
@@ -838,6 +870,9 @@ def run():
                         qy = qyaw(torch.atan2(-ylr[:, 0], ylr[:, 1]))
                         origin[:, :2] = hc.mean(1)[:, :2]
                         origin[:, 2] = hc[..., 2].max(1).values + 0.035 + PALM_GAP + T.bottom
+                        fwd = torch.stack([ylr[:, 1], -ylr[:, 0]], -1)          # heading: left-right vector turned -90
+                        fwd = fwd / fwd.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+                        origin[:, :2] += A.support_fwd * fwd
                     if field:                                               # parked 40 m away, out of reach
                         origin[:, 0] += 40.0
                         origin[:, 2] = 0.0 if T.ground else 1.0
@@ -932,6 +967,7 @@ def run():
                 obs, _, dones, _ = venv.step(policy(obs))
                 dn = dones.bool()
                 bad = ~torch.isfinite(rd.root_link_pos_w).all(-1) | ~torch.isfinite(S.get("fh_true", torch.zeros(N, 2, 3, device=dev))).all(-1).all(-1)
+                bad = bad | ~torch.isfinite(d.qpos).all(-1) | ~torch.isfinite(d.qvel).all(-1)   # anywhere in the world
                 dn = dn | bad
                 S.setdefault("nan", torch.zeros(N, dtype=torch.bool, device=dev))
                 if bad.any() and not S.get("nan_reported", False):
@@ -973,7 +1009,7 @@ def run():
                     moving = (vdir.norm(dim=-1) > 0.05).float()
                     slosh = torch.zeros(N, device=dev)
                     if drop_ids:
-                        cpos = torch.stack([d.xpos[:, i] for i in drop_ids], 1).mean(1)
+                        cpos = torch.stack([d.xipos[:, i] for i in drop_ids], 1).mean(1)
                         rel = cpos - d.xpos[:, gb]
                         bq = quat_conjugate(d.xquat[:, gb])
                         rel_b = quat_apply(bq, rel)

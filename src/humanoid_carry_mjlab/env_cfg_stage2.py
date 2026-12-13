@@ -599,6 +599,12 @@ def unitree_g1_force_reactive_flat_env_cfg(play: bool = False) -> ManagerBasedRl
     tr = os.environ.get("CARRY_TWIST_RESAMPLE", "")                    # W2: walking commands change more often
     if tr and "twist" in cfg.commands:
         cfg.commands["twist"].resampling_time_range = tuple(float(x) for x in tr.replace(":", ",").split(","))
+    lv = os.environ.get("CARRY_ACTOR_LINVEL", "")                     # R2 (§15): the actor sees its base velocity
+    if lv and "base_lin_vel" in cfg.observations["critic"].terms:
+        import dataclasses as _dc
+        t = _dc.replace(cfg.observations["critic"].terms["base_lin_vel"])
+        t.noise = Unoise(n_min=-0.1, n_max=0.1) if lv == "noisy" else None
+        cfg.observations["actor"].terms["base_lin_vel_actor"] = t
     if os.environ.get("CARRY_INTERACTION_HISTORY", "0") == "1":     # H0 (EXPERIMENT_LOG §12): appended last
         from humanoid_carry_mjlab.mdp import interaction_history
         cfg.observations["actor"].terms["interaction_history"] = ObservationTermCfg(

@@ -136,7 +136,9 @@ def humanoid_force_reactive_ppo_runner_cfg() -> ForceReactiveRunnerCfg:
         seed=base.seed,
         # Hard action clip in the vecenv wrapper — without this, growing Gaussian
         # std produces enormous actions → action_rate penalty / physics NaNs.
-        clip_actions=1.0,
+        # CARRY_ARM_ACTION_CLIP=k (EXPERIMENT_LOG §15): arm joints may use +-k (palm_wrench clamps every other joint
+        # back to +-1). At 1.0 each arm joint reaches only +-0.44 rad from default: no palm-up / -down / -forward grip.
+        clip_actions=max(1.0, float(os.environ.get("CARRY_ARM_ACTION_CLIP", "1.0"))),
     )
 
 

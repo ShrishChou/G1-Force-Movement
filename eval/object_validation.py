@@ -18,6 +18,7 @@ from pathlib import Path
 ap = argparse.ArgumentParser()
 ap.add_argument("--backend", default="cpu", choices=("cpu", "warp"))
 ap.add_argument("--out", default="")
+ap.add_argument("--only", default="", help="comma list of checks to run (box,tray,water,bucket,pole)")
 A = ap.parse_args()
 sys.argv = [sys.argv[0]]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -303,6 +304,14 @@ def drop():
 
 
 def main():
+    if A.only:
+        for k in A.only.split(","):
+            if k == "water":
+                box_support("water", TS.build_water, 0.12, None)
+        print(json.dumps(RES, indent=1))
+        if A.out:
+            json.dump(RES, open(A.out, "w"), indent=1)
+        return
     box_support("box", lambda s: TS.build_box(s, closed=True, inner=(0.30, 0.40, 0.22)), 0.12, 5.0)
     box_support("tray", TS.build_tray, 0.035, 3.0, mass_body="ball")
     box_support("water", TS.build_water, 0.12, None)
