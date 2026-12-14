@@ -605,6 +605,10 @@ def unitree_g1_force_reactive_flat_env_cfg(play: bool = False) -> ManagerBasedRl
         t = _dc.replace(cfg.observations["critic"].terms["base_lin_vel"])
         t.noise = Unoise(n_min=-0.1, n_max=0.1) if lv == "noisy" else None
         cfg.observations["actor"].terms["base_lin_vel_actor"] = t
+    if os.environ.get("CARRY_ARM_REACTION_OBS", "0") == "1":        # R7c/d (§16): predicted arm reaction wrench,
+        from humanoid_carry_mjlab.mdp import arm_reaction                 # appended after base_lin_vel_actor
+        for g in ("actor", "critic"):
+            cfg.observations[g].terms["arm_reaction"] = ObservationTermCfg(func=arm_reaction.arm_reaction_obs)
     if os.environ.get("CARRY_INTERACTION_HISTORY", "0") == "1":     # H0 (EXPERIMENT_LOG §12): appended last
         from humanoid_carry_mjlab.mdp import interaction_history
         cfg.observations["actor"].terms["interaction_history"] = ObservationTermCfg(

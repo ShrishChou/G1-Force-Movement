@@ -16,7 +16,7 @@ import sys
 ROOT = Path(sys.argv[1] if len(sys.argv) > 1 else "eval_out/capability")
 FIG = Path(sys.argv[2] if len(sys.argv) > 2 else "docs/figures/capability")
 OUT = Path(sys.argv[3] if len(sys.argv) > 3 else "analysis/results/capability/capability.md")
-ORDER = ["G0c", "W1", "R0", "R1", "R2e", "R2n", "R3", "R4"]
+ORDER = ["G0c", "R0", "R2e", "R2n", "R3", "R4"]
 SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600"]           # reference palette, categorical slots 1-4
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
 SEQ = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]

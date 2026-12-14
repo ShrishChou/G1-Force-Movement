@@ -30,6 +30,8 @@ ap.add_argument("--out", required=True)
 ap.add_argument("--set", default="base", choices=("base", "extras", "orient"))
 ap.add_argument("--vel-fb", default="", help="outer-loop velocity feedback 'kp:ki:max' (m/s): command = desired + kp e + "
                 "ki int e, |correction| <= max, integrator frozen while the robot is blocked (< 30 %% of the desired speed)")
+ap.add_argument("--yaw-fb", default="", help="heading feedback 'kp:max' (rad/s): yaw command = commanded + kp x heading "
+                "error (heading held from T_WALK, plus the integral of the yaw command), |correction| <= max")
 ap.add_argument("--tag", default="")
 ap.add_argument("--speeds", default="0,0.3,0.5,1.0")
 ap.add_argument("--mags", default="10,20,30")
@@ -123,7 +125,17 @@ def main():
     alive = torch.ones(N, dtype=torch.bool, device=dev)
     fell_t = torch.full((N,), float("nan"), device=dev)
     cmdh = torch.stack([HLt, HRt], 1)                                     # (N, 2, 3)
-    rec = {k: [] for k in ("vpar", "vperp", "yawerr", "perr", "oerr", "slip", "width", "contact", "sat", "evec")}
+    rec = {k: [] for k in ("vpar", "vperp", "yawerr", "perr", "oerr", "ferr", "slip", "width", "contact", "sat", "evec",
+                           "phase", "armdev", "armlim", "tqu")}
+    yfb = tuple(float(x) for x in A.yaw_fb.split(":")) if A.yaw_fb else None
+    psi_des = torch.zeros(N, device=dev)
+    jn = list(rig.robot.joint_names)
+    arm_j = torch.tensor([i for i, n in enumerate(jn) if any(k in n for k in ("shoulder", "elbow", "wrist"))], device=dev)
+    q0 = rig.robot.data.default_joint_pos[:, arm_j]
+    jl = rig.robot.data.soft_joint_pos_limits[:, arm_j]                    # (N, 14, 2)
+    last_td = torch.full((N,), float("nan"), device=dev)                  # left-foot touchdown time, gait period
+    period = torch.full((N,), 0.6, device=dev)
+    prev_ct = torch.zeros(N, dtype=torch.bool, device=dev)
     tl = []
     sensor = env.scene[CONTACT_SENSOR]
     with torch.inference_mode():
@@ -145,7 +157,18 @@ def main():
                 corr = corr * (fb[2] / corr.norm(dim=-1, keepdim=True).clamp(min=fb[2]))
                 vdes = vdes + corr
             rig.twist.vel_command_b[:, :2] = vdes
-            rig.twist.vel_command_b[:, 2] = yaw_cmd if walking else 0.0
+            wcmd = yaw_cmd if walking else torch.zeros_like(yaw_cmd)
+            if yfb is not None:                                          # bounded P loop on heading
+                qw0 = rig.robot.data.root_link_quat_w
+                w0, x0, y0, z0 = qw0.unbind(-1)
+                psi = torch.atan2(2 * (w0 * z0 + x0 * y0), 1 - 2 * (y0 * y0 + z0 * z0))
+                if not walking or k == int(round(T_WALK / DT)):
+                    psi_des = psi.clone()
+                else:
+                    psi_des = psi_des + yaw_cmd * DT
+                    err = torch.atan2(torch.sin(psi_des - psi), torch.cos(psi_des - psi))
+                    wcmd = wcmd + (yfb[0] * err).clamp(-yfb[1], yfb[1])
+            rig.twist.vel_command_b[:, 2] = wcmd
             rig.twist.is_standing_env[:] = ~(walking & ((sp > 0) | (yaw_cmd != 0)))
             ramp = ((t - t_on) / 0.5).clamp(0, 1)
             act.set_force_h(F_full * ramp.view(-1, 1, 1))
@@ -167,7 +190,9 @@ def main():
             ev = rig.hand_pos_b() - cmdh
             rec["evec"].append(ev)
             rec["perr"].append(torch.linalg.norm(ev, dim=-1).amax(-1))
-            rec["oerr"].append(torch.rad2deg(HO.angle_errors(env)[0]).amax(-1))
+            _en, _ef = HO.angle_errors(env)
+            rec["oerr"].append(torch.rad2deg(_en).amax(-1))                     # palm normal (original metric)
+            rec["ferr"].append(torch.rad2deg(_ef).amax(-1))                     # finger direction (added §16)
             fp = d.body_link_pos_w[:, rig.foot_ids]
             fv = d.body_link_lin_vel_w[:, rig.foot_ids, :2].norm(dim=-1)
             ct = sensor.data.found > 0
@@ -175,8 +200,18 @@ def main():
             rel = fp[:, 0, :2] - fp[:, 1, :2]
             rec["width"].append((-sy * rel[:, 0] + cy * rel[:, 1]).abs())
             rec["contact"].append(ct[:, 0].float())
+            td = ct[:, 0] & ~prev_ct                                         # left touchdown: gait phase 0
+            prev_ct = ct[:, 0].clone()
+            dtd = (t + DT) - last_td
+            period = torch.where(td & (dtd > 0.3) & (dtd < 1.5), dtd, period)
+            last_td = torch.where(td, torch.full_like(last_td, t + DT), last_td)
+            rec["phase"].append(torch.nan_to_num(((t + DT - last_td) / period).clamp(0, 0.999), nan=-1.0))
+            tg = rig.robot.data.joint_pos_target[:, arm_j]
+            rec["armdev"].append((tg - q0).abs().amax(-1))
+            rec["armlim"].append(((tg <= jl[..., 0] + 0.05) | (tg >= jl[..., 1] - 0.05)).any(-1).float())
             tq = (env.sim.data.qfrc_actuator[:, adof] + env.sim.data.qfrc_applied[:, adof]).abs() / LIMV[adof]
             rec["sat"].append((tq[:, upper] >= 0.99).any(-1).float())
+            rec["tqu"].append(tq[:, upper].mean(-1))
             tl.append(t + DT)
     S = {k: torch.stack(v).cpu().numpy() for k, v in rec.items()}
     t = np.array(tl)
@@ -192,7 +227,7 @@ def main():
            "v_par": S["vpar"][w].mean(0).tolist(), "v_perp": S["vperp"][w].mean(0).tolist(),
            "yaw_err": np.abs(S["yawerr"][w].mean(0)).tolist(), "yaw_osc": np.abs(S["yawerr"][w]).mean(0).tolist(), "pos_err_cm": (100 * S["perr"][w].mean(0)).tolist(),
            "pos_err_p95_cm": (100 * np.percentile(S["perr"][w], 95, axis=0)).tolist(),
-           "ori_err_deg": S["oerr"][w].mean(0).tolist(), "slip": S["slip"][w].mean(0).tolist(),
+           "ori_err_deg": S["oerr"][w].mean(0).tolist(), "finger_err_deg": S["ferr"][w].mean(0).tolist(), "slip": S["slip"][w].mean(0).tolist(),
            "step_width": S["width"][w].mean(0).tolist(), "step_freq": (swaps / (WIN[1] - WIN[0]) / 2).tolist(),
            "torque_sat": S["sat"][w].mean(0).tolist()}
     v = np.array(per["v_par"]); s_ = np.array(per["speed"])
@@ -203,6 +238,33 @@ def main():
     per["osc_cm"] = (100 * np.sqrt((np.linalg.norm(ew - mu[None], axis=-1) ** 2).mean(0)).max(-1)).tolist()
     per["common_cm"] = (100 * np.linalg.norm(mu.mean(1), axis=-1)).tolist()            # both hands together
     per["relative_cm"] = (100 * np.linalg.norm(mu[:, 0] - mu[:, 1], axis=-1)).tolist()  # left minus right
+    # gait-phase-locked part of the palm error: mean over 10 bins of the left-foot cycle
+    ph = S["phase"][w]
+    dev_ = np.linalg.norm(ew - mu[None], axis=-1).max(-1)                # (T, N) deviation about the bias, worse hand
+    pb = np.full((ph.shape[1], 10), np.nan)
+    for b in range(10):
+        m = (ph >= b / 10) & (ph < (b + 1) / 10)
+        cnt = m.sum(0)
+        pb[:, b] = np.where(cnt > 0, (dev_ * m).sum(0) / np.maximum(cnt, 1), np.nan)
+    per["phase_dev_cm"] = np.nan_to_num(100 * pb, nan=-1).tolist()
+    evm = ew - mu[None]                                                  # phase-locked fraction of the oscillation
+    frac = []
+    for i in range(ph.shape[1]):
+        v_ = evm[:, i].reshape(evm.shape[0], -1)
+        tot = (v_ ** 2).sum(-1).mean()
+        if not np.isfinite(tot) or tot <= 0 or (ph[:, i] < 0).all():
+            frac.append(-1.0); continue
+        mb = np.zeros_like(v_)
+        for b in range(10):
+            m = (ph[:, i] >= b / 10) & (ph[:, i] < (b + 1) / 10)
+            if m.any():
+                mb[m] = v_[m].mean(0)
+        frac.append(float((mb ** 2).sum(-1).mean() / tot))
+    per["osc_phase_frac"] = frac
+    per["arm_dev_max_rad"] = S["armdev"][w].max(0).tolist()
+    per["arm_dev_p95_rad"] = np.percentile(S["armdev"][w], 95, axis=0).tolist()
+    per["arm_at_limit"] = S["armlim"][w].mean(0).tolist()
+    per["upper_tq_util"] = S["tqu"][w].mean(0).tolist()
     per["grip"] = [c[7] if len(c) > 7 else "inward" for c in C]
     per["hand_x"] = [c[8] if len(c) > 7 else HAND_L[0] for c in C]
     per["hand_z"] = [c[9] if len(c) > 7 else HAND_L[2] for c in C]
@@ -215,6 +277,9 @@ def main():
     per["yaw_ok"], per["drift_ok"] = (upright & yw_ok).tolist(), (upright & dr_ok).tolist()
     per["success"] = (upright & sp_ok & hd_ok).tolist()
     per["success_6d"] = (upright & sp_ok & hd_ok & or_ok & yw_ok & dr_ok).tolist()
+    fo_ok = or_ok & (np.array(per["finger_err_deg"]) <= 10.0)                  # added §16: normal AND finger <= 10 deg
+    per["ori_full_ok"] = (upright & fo_ok).tolist()
+    per["success_6d_full"] = (upright & sp_ok & hd_ok & fo_ok & yw_ok & dr_ok).tolist()
     meta = {"ckpt": A.ckpt, "set": A.set, "N": N, "window": WIN, "t_on": T_ON, "wall_s": time.time() - t0,
             "env": {k: v for k, v in os.environ.items() if k.startswith("CARRY_")}}
     nm = f"capability_{A.set}_{A.speeds.replace(',', '_')}" + (f"_{A.tag}" if A.tag else "")

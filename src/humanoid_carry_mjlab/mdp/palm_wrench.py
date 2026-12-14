@@ -71,6 +71,7 @@ IK_RATE = float(os.environ.get("CARRY_ARM_IK_RATE", "3.0"))      # rad/s cap on 
 IK_LEASH = float(os.environ.get("CARRY_ARM_IK_LEASH", "0.3"))    # rad: target kept within this of the joint
 IK_RES = float(os.environ.get("CARRY_ARM_IK_RES", "0.25"))
 ARM_ACTION_CLIP = float(os.environ.get("CARRY_ARM_ACTION_CLIP", "1.0"))   # raw-action clip on arm joints (>1 widens)
+ARM_RX_CHECK = os.environ.get("CARRY_ARM_REACTION_CHECK", "0") == "1"
 IK_DEBUG = bool(int(os.environ.get("CARRY_ARM_IK_DEBUG", "0")))       # residual scale on the policy's arm action
 CH_P = tuple(float(x) for x in os.environ.get("CARRY_CHANGE_P", "20:15:10:15:10:10:10").replace(":", ",").split(","))
 
@@ -597,6 +598,9 @@ class PalmWrenchAction(UncappedJointPositionAction):
             lim = torch.where(self._arm_mask, ARM_ACTION_CLIP, 1.0)
             actions = torch.maximum(torch.minimum(actions, lim), -lim)
         super().process_actions(actions)
+        if ARM_RX_CHECK:                                 # predicted vs realized arm reaction (decision time)
+            from humanoid_carry_mjlab.mdp import arm_reaction
+            arm_reaction.check(self._env)
         if ARM_IK:                                       # the policy's own arm targets (residual mode)
             pa = self._processed_actions
             self._ik_pol = [pa[:, a] for a in self._ik_aidx]

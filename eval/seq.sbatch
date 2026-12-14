@@ -20,8 +20,10 @@ C=$D/model_$(ls $D | grep -E "^model_[0-9]+\.pt$" | sed "s/model_//;s/\.pt//" | 
 echo "[$(date)] $(hostname) walker $CKPT_RUN ckpt $C"
 while IFS= read -r line; do
   [[ -z "$line" ]] && continue
+  pre=()                                    # optional leading KEY=VAL settings for this line only (§16)
+  while [[ "${line%% *}" =~ ^[A-Z_][A-Z0-9_]*= ]]; do pre+=("${line%% *}"); line=${line#* }; done
   script=${line%% *}; args=${line#* }
-  echo "[$(date)] >>> $script $args"
-  python -u $script --ckpt "$PWD/$C" $args || echo "[$(date)] FAILED: $script $args"
+  echo "[$(date)] >>> ${pre[*]} $script $args"
+  env "${pre[@]}" python -u $script --ckpt "$PWD/$C" $args || echo "[$(date)] FAILED: ${pre[*]} $script $args"
 done < "$CMDS"
 echo "[$(date)] done"

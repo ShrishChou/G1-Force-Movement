@@ -149,6 +149,14 @@ STAGES["s2w2r4"] = (*_base, dict(_t0, CARRY_ARM_IK="residual"))
 STAGES["s2w2r6"] = (*_base, dict(_t0, CARRY_ARM_ACTION_CLIP="4"))
 STAGES["s2w2r6g"] = (*_base, dict(_t0, CARRY_ARM_ACTION_CLIP="4", CARRY_HAND_ORIENT_WEIGHT="2.0",
                                   CARRY_HAND_ORIENT_STD="0.25", CARRY_HAND_ORIENT_COARSE_WEIGHT="1.0"))
+# EXPERIMENT_LOG §16, factorial on R3 (IK arms), all warm-started from r3-bal-seed0 model_2999, 3000 it, Adam reset in
+# every variant (matched): R7a R3 continued; R7b + exact base velocity in the actor; R7c + predicted arm reaction wrench
+# (mdp/arm_reaction.py, actor + critic); R7d both (velocity first, reaction appended after it).
+_r7 = dict(_t0, CARRY_ARM_IK="full", CARRY_RESET_OPTIMIZER="1")
+STAGES["s2w2r7a"] = (*_base, dict(_r7))
+STAGES["s2w2r7b"] = (*_base, dict(_r7, CARRY_ACTOR_LINVEL="exact"))
+STAGES["s2w2r7c"] = (*_base, dict(_r7, CARRY_ARM_REACTION_OBS="1"))
+STAGES["s2w2r7d"] = (*_base, dict(_r7, CARRY_ACTOR_LINVEL="exact", CARRY_ARM_REACTION_OBS="1"))
 
 
 def segments(exp: str, run: str) -> list[tuple[int, Path]]:

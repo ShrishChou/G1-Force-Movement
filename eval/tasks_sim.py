@@ -63,6 +63,9 @@ A = ap.parse_args()
 N_ENV = 32
 H_HAND = 0.96            # nominal palm height above the floor (m) used to build floor-standing objects
 GRIP_Y = 0.15
+CASTER_MODEL = os.environ.get("TASK_CASTER_MODEL", "hinge")    # hinge (benchmark) | frictionless (§16 check / calibrated)
+FIX_PELVIS = os.environ.get("TASK_FIX_PELVIS", "0") == "1"      # §16 ladder: pelvis pinned from 0.5 s (arms / IK only)
+SUPPORT_DIAG = os.environ.get("TASK_SUPPORT_DIAG", "0") == "1"  # §16 ladder: per-step support traces (npz)
 F_BREAK, X_BREAK = 300.0, 0.08          # grasp breaks (object dropped) above this force / stretch for 0.1 s
 K_ROT, D_ROT, TAU_MAX = 60.0, 4.0, 20.0
 T_ENG, T_RAMP, T_HAND, T_START, T_TAIL = 1.5, 0.5, 2.5, 5.5, 2.5   # grasp, ramp, (unused), walk (reset per run), tail
@@ -147,6 +150,10 @@ def _caster(body, name, r, pos, mass, rgba):
     separately (extra_forces)."""
     import mujoco
     c = body.add_body(name=name, pos=pos)
+    if CASTER_MODEL == "frictionless":                                  # §16 calibrated set: no hinges, contact friction 0
+        c.add_geom(name=f"{name}_g", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[r, 0, 0], mass=mass, rgba=rgba,
+                   condim=1, priority=1, **C2)                         # priority: this geom sets condim 1 (no friction)
+        return c
     for k, ax in (("rx", [1, 0, 0]), ("ry", [0, 1, 0])):                 # two hinges, not a ball joint: ball
         c.add_joint(name=f"{name}_{k}", type=mujoco.mjtJoint.mjJNT_HINGE, axis=ax,   # joints blew up in MuJoCo-Warp
                     damping=0.0005, armature=0.001)
@@ -492,6 +499,11 @@ def run():
     lvl = ids % 4
     pth = (ids // 4) % 4
     masses = torch.tensor(T.masses, device=dev, dtype=torch.float32)[lvl]
+    if os.environ.get("TASK_LEVEL_TABLE"):                                # §16 calibrated set: masses per path and level
+        _tab = json.load(open(os.environ["TASK_LEVEL_TABLE"]))["levels"][T.name]
+        masses = torch.tensor([_tab.get(T.paths[int(p_)], _tab.get("*"))[int(l_)] for l_, p_ in zip(lvl.tolist(), pth.tolist())],
+                              device=dev, dtype=torch.float32)
+        print(f"calibrated levels ({os.environ['TASK_LEVEL_TABLE']}): {_tab}", flush=True)
     env.sim.expand_model_fields(("body_mass", "body_inertia"))
     bm, bi = env.sim.model.body_mass, env.sim.model.body_inertia
     if T.mass_bodies_all:
@@ -574,6 +586,9 @@ def run():
         field = mode == "field"                  # control: object parked away, its static load prescribed at the palms
         if mode == "uni":                        # universal compensation (§13): static load + 25 % of the dynamic part
             mode = "ff2"
+        static_obs = mode == "static"            # diagnostic (§16 ladder): real object, but the walker observes and
+        if static_obs:                           # compensates only its known static load (no contact dynamics)
+            mode = "ff1"
         ffab = mode if mode in ("ff0", "ff1", "ff2", "ff3", "ff4", "ff5") else None   # feedforward ablation (§12 C):
         aware = mode in ("known", "measured", "raw", "field") or ffab is not None      # observation as "known"
         env._force_obs_gain = 1.0 if aware else 0.0
@@ -596,6 +611,12 @@ def run():
 
         def coupled_apply(self_act, _o=orig_apply):
             d = env.sim.data
+            if FIX_PELVIS and S.get("t", 0.0) >= 0.5:                                # kinematically pinned pelvis
+                rr = rig.robot.data
+                if S.get("root0") is None:
+                    S["root0"] = torch.cat([rr.root_link_pos_w, rr.root_link_quat_w], -1).clone()
+                rig.robot.write_root_link_pose_to_sim(S["root0"])
+                rig.robot.write_root_link_velocity_to_sim(torch.zeros(N, 6, device=dev))
             xf = d.xfrc_applied
             for b in obj_bodies:
                 xf[:, b] = 0.0
@@ -647,6 +668,7 @@ def run():
                 ww = uu.norm(dim=-1).clamp(min=1e-3)
                 aL = (0.5 + ((c - g) * uu / ww.unsqueeze(-1)).sum(-1) / ww).clamp(0.0, 1.0)
                 Fh = torch.stack([S["Fsup"] * aL.unsqueeze(-1), S["Fsup"] * (1 - aL).unsqueeze(-1)], 1)
+                S["Fh_sup"] = Fh.clone()
                 if S["t"] > T_ENG + 0.2 and not field:                      # dropped: off the palms
                     rc = d.xipos[:, root_body] - g
                     off = (rc[:, 2] < -0.05) | (rc[:, 2] > 0.45) | (rc[:, :2].norm(dim=-1) > 0.35)
@@ -693,6 +715,8 @@ def run():
                 S["Ff"] = S["Ff"] + (sub_dt / tau_f) * (Fres - S["Ff"])
                 Fuse = S["Ff"] + Fknown if Fknown is not None else S["Ff"]
             S["F_known"] = Fknown
+            if static_obs:
+                Fuse = Fknown.clone()
             if field:                                                       # the same static load, prescribed
                 Fh = field_load(ramp)
                 S["fh_true"] = hd(Fh)
@@ -989,6 +1013,22 @@ def run():
                     eq_active[:, eq_cols] = eq_active[:, eq_cols] & ~rel
                 brk = S["broken"].any(-1)
                 drop_t[brk & (drop_t < 0)] = t + 0.02
+                if SUPPORT_DIAG and T.grasp == "support" and kstep % 2 == 0:
+                    hc_ = d.geom_xpos[:, hcol]
+                    gq_ = d.xquat[:, root_body]
+                    zx_ = quat_apply(gq_, torch.tensor([[0.0, 0, 1.0]], device=dev).expand(N, 3))
+                    en_, ef_ = HO.angle_errors(env)
+                    row = torch.cat([d.xipos[:, root_body] - hc_.mean(1),                       # 0:3 object - palm mid
+                                     torch.nan_to_num(S.get("Fh_sup", torch.zeros(N, 2, 3, device=dev))).reshape(N, 6),  # 3:9
+                                     hc_[:, 0] - hc_[:, 1],                                       # 9:12 palm separation
+                                     rig.hand_pos_b().reshape(N, 6),                              # 12:18 palms, pelvis frame
+                                     torch.rad2deg(torch.nan_to_num(en_)), torch.rad2deg(torch.nan_to_num(ef_)),   # 18:22
+                                     torch.rad2deg(torch.acos(zx_[:, 2:3].clamp(-1, 1))),         # 22 object tilt
+                                     alive.float().unsqueeze(-1), brk.float().unsqueeze(-1),      # 23, 24
+                                     rd.root_link_pos_w[:, 2:3],                                  # 25 pelvis height
+                                     hc_.mean(1)], -1)                                            # 26:29 palm mid, world
+                    S.setdefault("diag", []).append(torch.nan_to_num(row).cpu())
+                    S.setdefault("diag_t", []).append(t)
                 # ---------------------------------------------------------- metrics (holding phase on)
                 if t >= T_START:
                     on = (alive & ~brk).float()
@@ -1082,6 +1122,12 @@ def run():
         for kk in mx:
             per[f"max_{kk}"] = mx[kk].tolist()
         results[mode_label] = per
+        if SUPPORT_DIAG and S.get("diag"):
+            Path(A.out).mkdir(parents=True, exist_ok=True)
+            import numpy as np
+            np.savez_compressed(Path(A.out) / f"tasks_{T.name}_diag_{mode_label}.npz", x=torch.stack(S["diag"], 1).numpy(),
+                                t=np.array(S["diag_t"]), drop_t=drop_t.cpu().numpy(), fell_t=fell_t.cpu().numpy(),
+                                level=masses.cpu().numpy(), path=pth.cpu().numpy())
         pt = torch.tensor(per["peak_tq_up"]); po = torch.tensor(per["frac_tq_upper_over"])
         print(f"[{T.name} {mode_label}] limits: peak total torque / rating (waist+arms) median {pt.median():.2f} max "
               f"{pt.max():.2f}, time over rating {100 * po.mean():.1f} %; legs max {max(per['peak_tq_leg']):.2f}; "
@@ -1091,7 +1137,8 @@ def run():
               flush=True)
     out = Path(A.out)
     out.mkdir(parents=True, exist_ok=True)
-    meta = {"task": T.name, "note": T.note, "levels": list(T.masses), "paths": list(T.paths), "ckpt": A.ckpt,
+    meta = {"task": T.name, "note": T.note, "levels": list(T.masses), "level_table": os.environ.get("TASK_LEVEL_TABLE", ""),
+            "caster_model": CASTER_MODEL, "paths": list(T.paths), "ckpt": A.ckpt,
             "speed": A.speed, "grasp": {"type": "site connect constraint, solref 0.02/1", "break_N": F_BREAK, "break_m": X_BREAK}, "N": N}
     json.dump({"meta": meta, "results": results}, open(out / f"tasks_{T.name}.json", "w"))
     print(f"wrote {out / f'tasks_{T.name}.json'}", flush=True)

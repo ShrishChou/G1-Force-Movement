@@ -158,6 +158,8 @@ class ForceReactiveOnPolicyRunner(MjlabOnPolicyRunner):
         # have same_obs_dim=True without an optimizer_state_dict at all -- the
         # dim match alone isn't sufficient evidence of a real same-shape resume.
         can_restore_optimizer = same_obs_dim and "optimizer_state_dict" in loaded_dict
+        if os.environ.get("CARRY_RESET_OPTIMIZER", "0") == "1":     # matched warm starts (R7): every variant resets
+            can_restore_optimizer = False                           # Adam, whether or not its observations grew
 
         # Same-obs Stage-2 continuation: restore Adam moments so resume isn't a
         # soft cold start. Obs-growth transfers (Stage-1→2) still skip optimizer.

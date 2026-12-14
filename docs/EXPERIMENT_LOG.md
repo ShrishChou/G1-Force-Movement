@@ -1352,13 +1352,243 @@ orientation was never learned, and it bears on the palms-up carry failures. `CAR
 joints to ±k (legs and waist stay ±1); R6 `s2w2r6` (k = 4, ±1.75 rad) and R6g `s2w2r6g` (+ G2's orientation reward) launched
 from G0c, seeds 0 and 2. R3 (IK arms) bypasses the clip and is the reachability check.
 
+**R3/R4 (2026-12-13), the architecture question.** R3 (IK drives the arms, trained 3000 iterations from G0c) holds the
+commanded palm normal within 3-4 deg for inward, up and down and 26 deg for forward, palms 1.4-1.7 cm (orientation set);
+orientation ok 100 % at 0-10 N, 77 % at 20 N. Its palm bias is ~0 (0.2-0.7 cm); what is left is oscillation (2.0 cm at
+0.5 m/s, 0 N). Locomotion is worse than G0c (success 15 % at 0.5 m/s, 0 N). R4 (IK + 0.25 x learned arm offset) is worse
+on every count: the learned offset adds a 3 cm bias.
+
+**Immediate diagnostics (plan of 2026-12-13).**
+- *Reachability* (`analysis/ik_reach.py`, kinematic, pelvis fixed, arms only, best of restarts): with the walkers' arm
+  range (default ±0.44 rad) no up / down / forward palm pose is reachable at any of 9 hand positions, and position alone
+  only at 3 of 9 (not the default target, z +0.20 m); the walkers reach position by leaning (pelvis / waist), which
+  cannot turn a palm up. Widened ±1.75 rad (R6): position 100 %, full pose inward 100, up 89, down 89, forward 56 % (the
+  forward grip is limited by the joint limits themselves, 56 % with full limits too).
+- *Arm range and motors* (`capability_sweep` arm_dev / arm_at_limit / upper_tq_util; the measured target includes the
+  folded gravity compensation): no arm joint target within 0.05 rad of a joint limit; mean upper-body torque 4-5 % of
+  rating at 0 N and 14-15 % at 20 N; never saturated. R3 uses more range (target up to 1.0 rad from default) still
+  inside the limits.
+- *Gait-phase locking* (palm deviation about its mean, 10 bins of the left-foot cycle): walking at 0.5 m/s, 61-76 % of
+  the oscillation energy is repeatable with gait phase (G0c, R2e, R2n, R3), standing 0-19 %. The walking oscillation is
+  mostly a predictable per-step disturbance, the target for a phase-aware feedforward.
+- *Velocity + heading feedback* (`--vel-fb 1.0:0.5:0.3 --yaw-fb 2.0:0.5`, frozen walkers): heading feedback alone brings
+  yaw-ok to 97-100 % at 0-10 N (70-80 % at 20 N) at no cost; with velocity feedback G0c succeeds 100 / 89 % at 0.3 m/s and
+  99 / 51 % at 0.5 m/s (0 / 10 N), R2n 100 / 87 and 100 / 68 %. At 20 N success stays 11-29 %: the hands
+  (hand-ok 11-29 %) are the limit. At 1 m/s feedback costs upright (G0c 88 -> 74 % at 0 N).
+- *Ideal-follower feasibility* (`object_validation.py --only feasibility`, mocap hands exactly on each path at 0.3 m/s):
+  straight paths need 14-28 N (trolley 40-80 kg), 15-28 N (sled), 28-50 N vertical (wheelbarrow, its weight share). With
+  the hands' heading held square to the path, turns need 170-310 N (trolley, swivel) and 1-2 kN (wheelbarrow arcs): the
+  wheel 1 m ahead cannot follow a rigid heading. Final version below.
+
+**R6 / R6g (2026-12-13): a wider arm range alone does not give orientation.** R6 = G0c + arm action clip 4 (±1.75 rad,
+the range under which the reach check finds up/down poses); R6g = R6 + orientation reward weight 2.0, std 0.25 and a
+coarse term (std 1.0, weight 1.0). Both use the range (arm target up to 1.0 rad from default, p95 1.0; never within
+0.05 rad of a limit; upper-body torque 11-12 % mean on the orientation set, 21 % at 30 N, never saturated), but for
+*position*: palm error on the orientation set 1.5-2.1 cm vs G0c 4.2-4.5 cm. Orientation is unchanged from G0c
+(up 102-111 deg, down 77-96, forward 89-93, inward 14-22; orientation-ok 0-11 %). The orientation reward stays near 0
+through training (track_hand_orient 0.0001 -> 0.02-0.03; R6g's coarse term 0.27): the policy never finds a
+palm-turning motion, so the reward gives it nothing to follow. Caveat: R6 seed 0 stopped at iteration 2198 (preempted,
+resumed run ended early); seed 2 and both R6g seeds ran 3000. [Corrected in §16: seed 0 ran 801 + 2199 = 3000
+iterations over two segments; the "2198" was the second segment's local count.]
+Walking (base set, seed 0): R6 / R6g stand like G0c (hand-ok 100 % at 0 N, 88-96 % at 10 N, 44-49 % at 20 N) and walk
+like G0c (success 29-32 % at 0.5 m/s, 0 N, limited by speed). With velocity + heading feedback R6 succeeds 100 / 74 / 27 %
+at 0.3 m/s and 88 / 62 / 18 % at 0.5 m/s (0 / 10 / 20 N), R6g 100 / 87 / 27 and 80 / 60 / 16 %: R6 at 0.5 m/s, 10 N is
+G0c 51 %, R3 18 %. 30 N standing: upright 71-74 %, hand-ok 7-10 %.
+
+**Object matrix, uni (12 objects, seeds 0 + 2).** G0c 38 (40 / 35), R6 38, R6g 38, R2n 41, R2e 38, W1 36, R0 32, R1 27,
+R4 21, R3 15 (fell 48 %, vs 25-33 % for the others). Field mode: G0c 81, R6 83, R6g 80, R2e 84, R2n 81, R3 40, R4 49. Box,
+water, drop and tray are 0 for every walker under uni, including R3, which can turn its palms up; R6g's sidecart drops
+to 39 % (field). No architecture changes object generalisation; R3's orientation gain is cancelled by its falls.
+
+**Architecture answer.** Of the four, only the analytical path (R3, IK drives the arms) gives 6-D hand control; RL with
+the range made available (R6, R6g) does not discover orientation with this reward, and an RL offset on top of IK (R4)
+spoils the IK. R3's cost is locomotion (falls, speed, 2 cm phase-locked oscillation): the policy trained from G0c no
+longer controls the arms it used for balance. Candidate for R7: IK arms (R3) with the arm reaction fed forward to the
+legs, not more RL arm range.
+
+**Ideal-follower feasibility, final (`--only feasibility` + `feasibility_fix`, hand force p95 per hand, 0.3 m/s).** Three
+heading modes: *rigid* (hands square to the path), *object* (hands turn with the object, lagged), *lead* (the wheel /
+fixed axle drives the route, heading = route tangent there, hands one wheelbase behind it, off the route; for the
+stretcher the robot follows the partner 1.2 m behind on the partner's track, as tasks_sim already models it).
+- straight: trolley 14 / 28 N (40 / 80 kg), sled 15 / 28, wheelbarrow 28 / 50 (weight share), stretcher 28-46: feasible.
+- wheelbarrow arcs / s-curve: rigid 1.0-2.0 kN, lead 53-134 N (steady roll + yaw couple from wheel scrub, ~20 N
+  fore-aft, 50 N vertical difference). Feasible only if the walker steers by moving the handles off the path.
+- stretcher turns: rigid 1.8-7.9 kN (hands forced along the robot's path squeeze the stretcher against the partner),
+  object 32-331 N, follower 36-62 N: feasible when the robot follows.
+- sled turns: object 44-68 N; sidecart (sideways) 63-133 N; trolley_swivel turns: object 77-161 N.
+- fixed-axle trolley turns: 137-304 N in every mode, including lead. Unresolved: the slide-mounted handle and caster
+  model are the suspects; treat these cells as not yet validated.
+Current walkers handle ~20 N per hand. The turning cells are 2-7x beyond that even for an ideal follower, so their 0-50 %
+scores measure force capacity, not generalisation.
+
 **Code:** `eval/capability_sweep.py` (`--set orient`, `--vel-fb`, `--tag`, split success, error decomposition, net yaw),
 `eval/change_sweep.py` (asym scenarios, walking_after), `eval/tasks_sim.py` (slosh water, body contact, support offset,
 scene NaN, speed-0 runs), `palm_wrench.py` (ARM_IK, LOAD_COVERAGE, fixed delay, torque noise scale),
 `env_cfg_stage2.py` (`CARRY_ACTOR_LINVEL`), stages `s2w2r0-r4` in `baselines/run_segment.py`,
-`analysis/capability_report.py` (sections 3b/3c, string fields).
+`analysis/capability_report.py` (sections 3b/3c, string fields), `eval/object_validation.py` (feasibility: rigid / object / lead
+modes, partner as in tasks_sim, `--only feasibility_fix`, merges into an existing --out), `analysis/ik_reach.py`.
+
+### 16. R7 factorial on the IK arms, support ladder, trolley validation, calibrated benchmark (2026-12-13)
+
+Objective and the four benchmarks unchanged (§13). R8-R12 not started until these results are reviewed.
+
+**Design (R7).** 2 x 2 on R3 (IK arms): R7a R3 continued; R7b + exact base velocity in the actor; R7c + predicted arm
+reaction wrench; R7d both. Every run starts from the same parent (r3-bal-seed0 model_2999), 3000 iterations, seeds
+0 / 1 / 2 (RL seed; one parent), Adam reset in all four (`CARRY_RESET_OPTIMIZER=1`; without it R7a alone would keep
+the parent's optimizer state, because only its observation size is unchanged). New observation columns are appended
+last and zero-initialised (rl/checkpoint_loading.py), so all four start from the identical policy. Reference
+controllers kept as is: G0c, R2n, R6 (and R3, the parent), seeds 0 and 2.
+
+**Predicted arm reaction wrench (`mdp/arm_reaction.py`, `CARRY_ARM_REACTION_OBS=1`, actor + critic, 12 values).**
+Per arm, the force and moment its own weight and commanded motion put on the torso, torso frame: torso-fixed arm
+dynamics M_aa qdd = Kp (q_ik - q) - Kd qd with M_aa from the link Jacobians, masses, inertias and armature, then
+F = sum m_b (g - a_b), T = sum r_b x m_b (g - a_b) - I_b alpha_b.
+- Causal: uses only the state at decision time and the IK target already written in the previous step.
+- No double counting: the external palm wrench is excluded (it is already observed by palm_force_obs /
+  palm_torque_obs and fed forward); the PD part is taken from the unfolded IK target, not the motor target into
+  which CARRY_MOTOR_LIMIT folds the gravity / load compensation.
+- Consistency: `CARRY_ARM_REACTION_CHECK=1` compares the predicted inertial force with the realized change of the
+  arm's joint-driven momentum (Σ m J_v q̇) over the next decision (result below).
+
+**Constraints.** mjlab does not clamp joint targets. With the IK arms the target is clamped to the soft joint limits,
+moves at most 3 rad/s and stays within 0.3 rad of the joint; CARRY_MOTOR_LIMIT clamps every upper-body torque
+(PD + compensation) to the actuator rating. R6's widened action is not clamped to the limits; in the orientation set no arm target came within
+0.05 rad of a limit (arm_at_limit 0 %), in the force set 4 % of the time, almost all in falling episodes at 30 N
+(audit below). Every R7 evaluation records arm_at_limit, torque
+saturation and upper-body torque use.
+
+**Fixed-axle trolley validation.** The 137-304 N turning forces of §15 are not minimum requirements:
+- the hinge casters (sphere on two stacked hinges) gimbal-lock once they have rolled sideways, then slide at the
+  floor friction 1.0. With frictionless casters (condim 1 by geom priority, `TASK_CASTER_MODEL=frictionless`;
+  stable on CPU MuJoCo and MuJoCo-Warp) and the rolling resistance still applied, the 40 kg trolley's left90 turn
+  needs 29 N p95 per hand (22 N averaged over 0.1 s), the s-curve 10 N; 80 kg: 46 / 21 N;
+- the trajectory: with the hands' heading rigid or following the object, the fixed axle is dragged sideways
+  (107-125 N even with frictionless casters); steering the axle along the route (wheel-led) removes it;
+- not the cause: the axle damping (0 instead of 400 N s/m: 185 vs 166 N) or chatter (0.1 s average p95 160 N
+  vs raw 167 N). A rigid handle (no slide) makes it worse (308-337 N, peaks 740-800 N).
+The existing benchmark is kept unchanged (hinge casters); its trolley / swivel / sidecart cells therefore include
+the caster artefact.
+
+**Calibrated difficulty benchmark (`analysis/calibrate_bench.py`, `TASK_LEVEL_TABLE`, eval_out/calib).** Same 12
+objects and paths, frictionless casters, four levels per object and path whose masses make a perfect walker
+(ideal follower, lowest-force strategy, 0.3 m/s) need 10 / 20 / 30 / 40 N per hand p95; carried objects by weight
+share. Every walker sees identical masses, paths and physics; field and uni modes. Table:
+`analysis/results/objects/calibrated_levels.md`. Levels that cannot be reached at 2 kg are flagged (stretcher
+turns need 34 N + 1.5 N/kg; sled turns 9 N + 2.6 N/kg; sidecart 14 N + 1 N/kg).
+
+**Predictor check (R3 + IK, capability base sweep, 0 / 0.5 / 1.0 m/s x 0 / 20 N; job rxcheck2).** Predicted arm
+inertial force Σ m a (from the PD toward the IK target, at decision time) against the realized change of the
+joint-driven arm momentum over the following 20 ms decision:
+- right sign and scale: R² 0.51 / uncentred correlation 0.72 over the first 100 decisions (standing), falling to
+  R² 0.27 / 0.52 once walking (700 decisions, 2.9 M samples); rms predicted 2.9-3.2 N vs realized 4.0-5.8 N;
+- what it leaves out, by construction: velocity-product (Coriolis / centripetal) terms, the torso's own rotation
+  and acceleration, and the IK target moving within the 20 ms (it is re-solved every substep at up to 3 rad/s);
+- causal: only the state at the decision and the IK target already written are used; the external palm wrench and
+  the folded compensation are excluded, so nothing in the existing force observation or feedforward is counted
+  twice.
+The feature carries about half of the arm's own reaction when standing and a quarter when walking. R7c / R7d test
+whether that is useful as an input; a velocity-product term would be the first improvement if it is.
+
+**Support ladder for R3 (box, water, drop, tray; uni; `analysis/ladder_report.py` → eval_out/r7/ladder/R3/ladder.md).**
+Rungs: ideal still hands (validation, §15) → pelvis pinned (IK arms, real object) → standing → walking 0.3 m/s.
+- *Ideal still hands hold every object* (drift 0.4 cm).
+- *First failure: pelvis pinned, before any walking.* 98-100 % dropped at 3-5 s with the pelvis kinematically fixed
+  (0 % fell). Standing and walking add falls (42-100 %) but no new drop mechanism.
+- *The cause is the hand–object contact, not gait oscillation or load size:*
+  - before any load (0-1.5 s, support force 0) the palms never reach the support pose: 15-23 cm from the target and
+    80-100° from palm-up, with the IK target pinned at its 0.3 rad leash (the joints do not follow). In the
+    capability sweep the same targets are held at 1.5 cm / 4°. The object placed 6 cm ahead of the palms and in
+    contact with the torso and forearms blocks the arms;
+  - without torso / forearm contact (`--body-contact 0`) the pose improves (7-10 cm, 35°, 14° just before the load)
+    but once the weight ramps in at ~2 s tracking collapses within 0.5-1 s (7 → 31 cm, palm normal 14° → 108°),
+    18-45 N of horizontal contact force appears, the object tilts and slides off at 2.4-3.1 s — also at the
+    lightest level (2 kg box, ~10 N per hand, half of what R3 holds as a prescribed force);
+  - the same weights as a prescribed palm force (field mode) are carried: R3 seed 0 box 56 %, water 60 %, drop 85 %,
+    tray 77 % (seed 2 falls in every mode).
+- So the earlier hypothesis (2 cm step-phase hand oscillation exceeding the objects' slip thresholds) is not the
+  first failure; the support pose under real contact is. A palm-up IK target also does not make the hands push up
+  against the object: the arms track a pose, and a loaded flat palm under a free object is not a stable contact for
+  a position-tracking arm without force control at the contact.
+Videos: ~/orcd/scratch/G1FM/r7/ladder/R3/{L1_fixed,L1b_fixed_nobody,L2_stand,L3_walk}/<task>/ (envs 0, 4, 5, 10, 15;
+level = env % 4).
+
+**Constraint audit (capability, all walkers; analysis/results/r7/r7.md).** Torque saturation 0.7-1.4 % of time and
+peak upper-body torque p95 0.27 of rating for every walker. Arm targets at a soft limit 4-7 % of time for R6 / R3 /
+R7 (0-0.1 % for G0c / R2n): with the IK arms almost all of it is (a) episodes that are falling at 30 N (the arm
+swings to a stop; 70 % of those episodes fall) and (b) the palm-forward grip, which is at the edge of the wrist
+range (the IK holds the clamped target; residual error 7-22°). Limits are never exceeded.
+
+**R7 results (all 12 runs, 3000 iterations each; analysis/results/r7/{r7,factorial}.md, matrix/matrix.md,
+calib/calib.md).** References G0c / R2n / R6 seeds 0 and 2 (R6 seed 0 finished to 3000: 801 + 2199 iterations);
+R7a-d seeds 0-2. Four runs were preempted and resumed from their last checkpoint (R7b s0, R7c s0, R7c s1, R6 s0);
+each still totals 3000 iterations, but with `CARRY_RESET_OPTIMIZER=1` the resume reset Adam a second time (a
+small handicap, two of them in R7c). Effects below: main effect = mean of the 6 runs with the factor − mean of the
+6 without, ± pooled seed SE (8 dof); * p < 0.05.
+
+| metric | G0c / R2n / R6 | R3 | R7a | R7b (V) | R7c (A) | R7d (V+A) | effect V | effect A |
+|---|---|---|---|---|---|---|---|---|
+| capability + outer loop, 0 N: full 6-D success (pos + speed + yaw + palm normal + finger) | 0 / 0 / 0 | 53 | 63 | 61 | 76 | 72 | −3 ± 7 | +12 ± 7 |
+| same, 10 N | 0 / 0 / 0 | 29 | 46 | 42 | 57 | 49 | −7 ± 5 | +9 ± 5 |
+| same, 4-D success (no orientation), 0 N | 93 / 100 / 97 | 54 | 63 | 62 | 78 | 73 | | |
+| hand position ≤ 2 cm, 10 N, outer loop | 71 / 75 / 78 | 48 | 49 | 50 | 63 | 56 | −3 ± 5 | +10 ± 5 |
+| palm normal / finger error (median °, 0 N) | 18-23 / 24-27 | 4 / 5 | 3 / 5 | 3 / 5 | 3 / 4 | 3 / 4 | | |
+| no outer loop, 0 N: speed ok | 40 / 38 / 33 | 14 | 23 | 13 | 23 | 23 | −5 ± 3 | +5 ± 3 |
+| B1 held at 10 N / upright limit (N) | 61 / 76 / 57; 25-28 | 31; 20 | 57; 20 | 48; 20 | 63; 20 | 57; 20 | −8 ± 7 | +8 ± 7 |
+| B1 held at 20 N | 32 / 46 / 37 | 16 | 31 | 24 | 31 | 29 | −5 ± 2 * | +3 ± 2 |
+| B2 recovered / walking after | 56 / 76 / 72; 93-97 | 37; 72 | 45; 90 | 47; 94 | 44; 94 | 40; 90 | −1 ± 5 | −4 ± 5 |
+| B4 combined (noise + bias + delay + torque): pole / bucket uni | 34/30, 55/47, 47/41 | 20 / 23 | 24 / 19 | 27 / 21 | 22 / 19 | 31 / 28 | +6 ± 4 | +2 ± 4 |
+| B3 matrix uni, mean of 12 | 38 / 41 / 38 | 15 | 17 | 26 | 26 | 29 | +6 ± 2 * | +6 ± 2 * |
+| B3 matrix field, mean of 12 | 81 / 81 / 83 | 40 | 63 | 72 | 71 | 78 | +8 ± 5 | +7 ± 5 |
+| B3 blind, mean of 12 | 1 / 4 / 5 | 0 | 0 | 0 | 0 | 1 | | |
+| calibrated uni, mean of 12 | 49 / 53 / 51 | 25 | 34 | 42 | 41 | 43 | +5 ± 3 | +5 ± 3 |
+| calibrated field, mean of 12 | 84 / 87 / 89 | 45 | 70 | 81 | 78 | 85 | +9 ± 5 | +6 ± 5 |
+
+- *Orientation is solved by the analytical arms and stays solved*: every R7 cell holds palm normal and finger axis
+  within 2-8° (median) on all four grips, 56-66 % of the palm-forward grip (wrist range edge) and 89-94 % of the
+  others within 10° on both axes. The references never get the palm up (86-107°).
+- *The predicted arm reaction (A) is the more useful input*: it raises hand-position accuracy and the combined
+  success with the outer loop by 9-13 points and object success by 5-7 points, with no cost elsewhere. Exact base
+  velocity (V) helps the objects about as much (+6 matrix uni, significant) but slightly hurts yaw (−5 *) and B1 at
+  20 N (−5 *); the two are sub-additive on the objects (interaction −3 ± 2). R7a vs R3 shows part of every
+  R7 gain is simply 3000 more iterations (matrix uni 15 → 17, field 40 → 63, outer-loop 6-D 53 → 63).
+- *Locomotion remains weak*, in every cell and on every benchmark: open-loop speed tracking 13-23 % vs 33-40 %;
+  B1 upright limit 20 N vs 25-28 N; B2 recovery 40-47 % vs 56-76 %; object matrix uni 17-29 % vs 38-41 % and
+  calibrated uni 34-43 % vs 49-53 %. The best cell (R7d / R7c) closes about half of the object gap to the
+  references, none of the force-resistance gap.
+- *Constraints*: torque saturation 1.2-1.4 % of time, upper-body torque p95 0.26-0.27 of rating, arm targets at a
+  soft limit 5.5-7.4 % of time (same pattern as R3: falling 30 N episodes and the palm-forward grip); no limit
+  exceeded in any run.
+- Matched videos for each comparison (same object, mode, path, level, env): `analysis/r7_videos.py` →
+  ~/orcd/scratch/G1FM/r7/matched/<comparison>/<case>/ and analysis/results/r7/videos.md. Matrix / calib videos
+  are stored per walker, not per seed; the script attributes each file to its seed from the job logs.
+- *Supported objects (box, water, drop, tray) are 0 % in uni for every walker, references included* (G0c / R6
+  also fall or drop at ~3 s; matched clips in r7/matched/support_drop). The ladder below concerns R3, but the
+  failure is not specific to the IK arms.
+- Not covered by B4 here: model mismatch (mass / friction / actuator gain errors); B4 as run is sensing noise,
+  bias, delay and torque noise.
+
+**Support ladder, follow-up (R3 seed 0, 48 envs; eval_out/r7/ladder/R3/ladder.md).**
+- *No torso / forearm contact, pelvis pinned* (`--body-contact 0`): still 100 % dropped, earlier (median 1.9-2.8 s
+  vs 3.0-3.1 s with contact). Video (L1b_fixed_nobody/box, 2 kg): the box sits level on the palms until the
+  weight ramps in (~2.0 s); then the legs kick (pelvis pinned, feet off the ground), the torso pitches back, the
+  box tips forward off the palms and the arms swing up.
+- *Is the trigger the contact-force signal?* Diagnostic mode `static` (eval/tasks_sim.py): the same real object,
+  but the walker observes and compensates only the known static load (weight split by the lever rule, no
+  contact dynamics), i.e. the same smooth input it gets in field mode. Result: no change: still 98-100 %
+  dropped, pinned and standing; drops 0.2-0.3 s later; falls when standing 75-79 % (vs 44-75 %), about 1 s later.
+  When standing, the fall follows the drop (box: drop 2.5-2.7 s, fall 3.3-4.8 s; tray falls with the drop).
+- So with the observation and feedforward identical to field mode, where the same weights are carried (box
+  56 %), the only remaining difference is physical: the load arrives through the palm–object contact (spread
+  over palm and fingers, with moments about the wrist and a free object that can slide or tip) instead of as a
+  force at the palm site. The position-tracking arm and the policy do not keep the palms under a free object
+  once it carries weight. Not yet separated: wrist compliance / moment vs object tipping vs the policy's
+  whole-body reaction to the arm being pushed. Next diagnostics (for review, not run): field mode with the
+  support diagnostics at the pinned rung (palm motion under a palm-site load of the same size), and a
+  stiffened-wrist or welded-palm rung.
 
 ## 7. Code added
+- `analysis/r7_report.py`, `analysis/r7_factorial.py`, `analysis/r7_videos.py`, `analysis/ladder_report.py` (§16);
+  `eval/tasks_sim.py` mode `static` (§16 ladder diagnostic)
 - `analysis/g1_arm_model.py`, `analysis/arm_load_budget.py`, `analysis/arm_observer_check.py`, `analysis/h2_decompose.py`
 - `baselines/run_segment.py`, `baselines/train.sbatch`, `baselines/eval.sbatch`
 - `eval/baseline_eval.py` (Part C harness), `eval/curriculum_diag.py` (§1.1)
